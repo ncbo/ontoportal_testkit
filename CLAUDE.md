@@ -36,7 +36,22 @@ Maintainer integration smoke (this repo only — not shipped to consumers):
 bundle exec rake test:testkit:integration:goo
 bundle exec rake test:testkit:integration:configured   # iterates .ontoportal-testkit.integration.yml
 OPTK_COMPONENT_PATH=../goo bundle exec rake test:testkit:integration:component
+bundle exec rake test:testkit:integration:stack:ontologies_linked_data   # validate an OLD ref against its dependents
+bundle exec rake test:testkit:integration:stack:goo
+bundle exec rake test:testkit:integration:stack:sparql_client            # alias: test:testkit:integration:sparql_client
 ```
+
+`test:testkit:integration:stack:<gem>` extends the smoke runner: for each dependent in
+`IntegrationTasks::STACK_TARGETS[<gem>]` it vendors the gem under test and this testkit into the
+copy under `.optk-overrides/`, rewrites their Gemfile entries to `path:`, unlocks just those gems,
+checks `bundle info --path` resolves to the vendored copies, then runs the backend tasks. Components without `ontoportal_testkit` in
+their Gemfile, or that don't source the gem from git, are reported as skipped rather than run
+against the locked version. Env vars are `OPTK_<KEY>_*` with `<KEY>` from `STACK_TARGETS`
+(`OLD`, `GOO`, `SPARQL_CLIENT`); see the README and `docs/cross-stack-testing-proposal.md`.
+Vendoring (not Bundler `local.<gem>` settings) is what lets `:container` tasks, the default, see the
+overrides: the image's `bundle install` never reads host `.bundle/config`, so the walk also adds
+`COPY .optk-overrides` to the copy's rendered Dockerfile. Child processes run under
+`Bundler.with_unbundled_env`; without it they inherit the testkit's own BUNDLE_GEMFILE.
 
 This gem has no test suite of its own; the integration smoke tasks above are how behavior gets validated, driven end-to-end through a cloned or copied consumer repo.
 
