@@ -249,7 +249,7 @@ Env vars, with `<KEY>` = `OLD`, `GOO` or `SPARQL_CLIENT`:
 
 - `OPTK_<KEY>_PATH` — checkout of the gem under test (default: sibling `../<gem>`)
 - `OPTK_<KEY>_REPO_BRANCH` / `OPTK_<KEY>_REPO_REF` / `OPTK_<KEY>_REPO_URL` — clone a branch or SHA instead
-- `OPTK_<KEY>_COMPONENTS` — comma-separated walk, overriding the default list (the libraries above the gem in `STACK_TARGETS`, then `STACK_APPS`)
+- `OPTK_<KEY>_COMPONENTS` — comma-separated walk, overriding the default list (the libraries above the gem in `StackWalk::TARGETS`, then `StackWalk::APPS`)
 - `OPTK_<OTHER_KEY>_PATH` (or `_REPO_BRANCH` / `_REPO_REF` / `_REPO_URL`) — also override another stack gem, for a change that spans repos
 - `OPTK_STACK_BASE`, `OPTK_INTEGRATION_RAKE_TASKS` (default `test:docker:fs:container`), `OPTK_INTEGRATION_FAIL_FAST`
 

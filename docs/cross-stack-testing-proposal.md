@@ -7,7 +7,7 @@ Phase 3 (env-driven Gemfile refs in each downstream repo + PR-label CI trigger) 
 
 > **Implemented.** The local runnable described in §4 ships as
 > `test:testkit:integration:sparql_client` in `rakelib/integration_smoke.rake`
-> (logic in `lib/ontoportal/testkit/integration_tasks.rb`). It is excluded from
+> (logic in `lib/ontoportal/testkit/stack_walk.rb`). It is excluded from
 > `COMPONENT_TASK_FILES`, so consumers never load it. The reusable GitHub Actions
 > workflow (§4.5) and per-repo env-ref plumbing (§5 Phase 3) are not yet built.
 > See "Usage" below.
