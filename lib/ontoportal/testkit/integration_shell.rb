@@ -90,10 +90,9 @@ module Ontoportal
         ok
       end
 
-      # Re-resolve only the overridden gems after their source changed (the
-      # walk's path: rewrite, or the smoke runner's local.ontoportal_testkit,
-      # which Bundler rejects while the lock pins a revision the checkout lacks).
-      # --conservative keeps every other locked version.
+      # Re-resolve only the overridden gems after their Gemfile entries were
+      # rewritten to path: sources. --conservative keeps every other locked
+      # version.
       def unlock_command(gem_names)
         ["bundle", "lock", "--update", *gem_names, "--conservative"]
       end

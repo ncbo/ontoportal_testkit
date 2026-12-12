@@ -190,6 +190,8 @@ You can run an opt-in smoke test against a local component checkout (for example
 OPTK_COMPONENT_PATH=../goo bundle exec rake test:testkit:integration:component
 ```
 
+This testkit's working tree (uncommitted edits included) is vendored into the copy under `.optk-overrides/ontoportal_testkit`, the copy's `Gemfile` entry is rewritten to a `path:` source, and the copy's rendered `Dockerfile` gets a `COPY .optk-overrides` line, so container tasks test your local testkit without pushing it. The component's `Gemfile` must already declare `ontoportal_testkit` on one line from a `git:`/`github:` source.
+
 By default, this runs `test:docker:fs:container` in the temporary component copy.
 You can override the task list:
 

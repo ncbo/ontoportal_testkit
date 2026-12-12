@@ -49,8 +49,9 @@ checks `bundle info --path` resolves to the vendored copies, then runs the backe
 their Gemfile, or that don't source the gem from git, are reported as skipped rather than run
 against the locked version. Env vars are `OPTK_<KEY>_*` with `<KEY>` from `StackWalk::TARGETS`
 (`OLD`, `GOO`, `SPARQL_CLIENT`); see the README and `docs/cross-stack-testing-proposal.md`.
+The plain smoke runner (`IntegrationTasks`, `integration_tasks.rb`) vendors just this testkit the same way.
 Vendoring (not Bundler `local.<gem>` settings) is what lets `:container` tasks, the default, see the
-overrides: the image's `bundle install` never reads host `.bundle/config`, so the walk also adds
+overrides: the image's `bundle install` never reads host `.bundle/config`, so both runners also add
 `COPY .optk-overrides` to the copy's rendered Dockerfile. Child processes run under
 `Bundler.with_unbundled_env`; without it they inherit the testkit's own BUNDLE_GEMFILE.
 
