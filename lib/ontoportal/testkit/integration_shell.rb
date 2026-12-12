@@ -40,6 +40,9 @@ module Ontoportal
         run_or_warn!(cmd, chdir: chdir, env: env.merge(task_env))
       end
 
+      # Loads the testkit through the component's bundle, i.e. the vendored copy
+      # under OVERRIDES_DIR (callers check overrides_loaded? first). Adding this
+      # checkout's lib/ to the load path as well would load version.rb twice.
       def testkit_task_invocation(task_name)
         ruby_cmd = <<~RUBY
           require "rake"
@@ -56,7 +59,7 @@ module Ontoportal
         RUBY
 
         [
-          ["bundle", "exec", "ruby", "-I", File.join(testkit_root, "lib"), "-e", ruby_cmd],
+          ["bundle", "exec", "ruby", "-e", ruby_cmd],
           {"OPTK_TASK" => task_name}
         ]
       end
