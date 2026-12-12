@@ -1,4 +1,5 @@
 require "fileutils"
+require "securerandom"
 require "tmpdir"
 require_relative "integration_config"
 
@@ -11,26 +12,19 @@ module Ontoportal
     class IntegrationTasks
       REPO_TASKS = %i[goo ontologies_linked_data ontologies_api].freeze
 
-      # Cross-stack validation targets, bottom of the chain first. For each gem
-      # under test: the env-var key (OPTK_<KEY>_PATH, _REPO_BRANCH, ...) and the
-      # default walk — every repo that transitively depends on it, deepest first.
-      # Components without ontoportal_testkit in their Gemfile are reported as
-      # skipped rather than failing the walk, so they join automatically once
-      # they adopt the testkit.
+      # Cross-stack validation targets, bottom of the chain first, each with its
+      # env-var key (OPTK_<KEY>_PATH, _REPO_BRANCH, ...). The default walk for a
+      # target is every library above it in this chain, then STACK_APPS.
       STACK_TARGETS = {
-        "sparql-client" => {
-          env_key: "SPARQL_CLIENT",
-          components: %w[goo ontologies_linked_data ontologies_api ncbo_annotator ncbo_cron]
-        },
-        "goo" => {
-          env_key: "GOO",
-          components: %w[ontologies_linked_data ontologies_api ncbo_annotator ncbo_ontology_recommender ncbo_cron]
-        },
-        "ontologies_linked_data" => {
-          env_key: "OLD",
-          components: %w[ontologies_api ncbo_annotator ncbo_ontology_recommender ncbo_cron]
-        }
+        "sparql-client" => "SPARQL_CLIENT",
+        "goo" => "GOO",
+        "ontologies_linked_data" => "OLD"
       }.freeze
+
+      # Apps at the top of the chain; every target's walk ends with these.
+      # Apps without ontoportal_testkit in their Gemfile are reported as skipped
+      # rather than failing the walk, so they join once they adopt the testkit.
+      STACK_APPS = %w[ontologies_api ncbo_annotator ncbo_ontology_recommender ncbo_cron].freeze
 
       # Where override checkouts are vendored inside each component copy. Inside
       # the build context, so container images see them too.
@@ -70,10 +64,11 @@ module Ontoportal
       end
 
       # Validate a ref of one stack gem (see STACK_TARGETS) across every
-      # component that depends on it. For each component in the walk, copy/clone
-      # it into a tmpdir, inject Bundler local overrides for the gem under test
-      # (plus any co-overrides of other stack gems), then run the configured
-      # rake tasks against the requested backends.
+      # component that depends on it, directly or through the chain. For each
+      # component in the walk, copy/clone it into a tmpdir, vendor the gem under
+      # test (plus any co-overrides of other stack gems) and this testkit under
+      # OVERRIDES_DIR as path: sources, then run the configured rake tasks
+      # against the requested backends.
       #
       # The gem under test is resolved from (first match wins), with <KEY> from
       # STACK_TARGETS (SPARQL_CLIENT, GOO, OLD):
@@ -92,6 +87,8 @@ module Ontoportal
         end
 
         tasks = stack_integration_tasks
+        # Tags this run's compose projects so concurrent walks don't share them.
+        run_id = SecureRandom.hex(3)
         Dir.mktmpdir("optk-xstack-") do |root|
           overrides = resolve_overrides!(target: gem_name, root: root)
           announce_overrides(target: gem_name, overrides: overrides)
@@ -102,7 +99,7 @@ module Ontoportal
           results = {}
           components.each do |name|
             puts "\n===== cross-stack (#{gem_name}): #{name} =====\n"
-            results[name] = run_stack_component!(name: name, target: gem_name, overrides: overrides, tasks: tasks, root: root)
+            results[name] = run_stack_component!(name: name, target: gem_name, overrides: overrides, tasks: tasks, root: root, run_id: run_id)
             break if results[name] == :failed && fail_fast?
           end
 
@@ -208,9 +205,9 @@ module Ontoportal
         run_or_abort!(cmd, chdir: chdir, env: env)
       end
 
-      def run_testkit_task_or_warn!(task_name:, chdir:)
-        cmd, env = testkit_task_invocation(task_name)
-        run_or_warn!(cmd, chdir: chdir, env: env)
+      def run_testkit_task_or_warn!(task_name:, chdir:, env: {})
+        cmd, task_env = testkit_task_invocation(task_name)
+        run_or_warn!(cmd, chdir: chdir, env: env.merge(task_env))
       end
 
       def testkit_task_invocation(task_name)
@@ -265,7 +262,7 @@ module Ontoportal
       # ---- cross-stack validation helpers ----
 
       def stack_env(gem_name, suffix)
-        "OPTK_#{STACK_TARGETS.fetch(gem_name)[:env_key]}_#{suffix}"
+        "OPTK_#{STACK_TARGETS.fetch(gem_name)}_#{suffix}"
       end
 
       # Container tasks are the default: they bind no host ports, so the walk
@@ -276,8 +273,9 @@ module Ontoportal
 
       def stack_components(gem_name)
         raw = ENV[stack_env(gem_name, "COMPONENTS")].to_s.strip
-        list = raw.empty? ? STACK_TARGETS.fetch(gem_name)[:components] : raw.split(",").map(&:strip).reject(&:empty?)
-        list.uniq
+        return raw.split(",").map(&:strip).reject(&:empty?).uniq unless raw.empty?
+
+        STACK_TARGETS.keys.drop_while { |g| g != gem_name }.drop(1) + STACK_APPS
       end
 
       def fail_fast?
@@ -293,7 +291,7 @@ module Ontoportal
         File.expand_path("..", testkit_root)
       end
 
-      # Resolve the gems we inject as Bundler local overrides into each component.
+      # Resolve the gems we vendor into each component copy as path: overrides.
       # The gem under test is always overridden; the other stack gems only when
       # the caller sets one of their OPTK_<KEY>_PATH / _REPO_* vars (needed when
       # the change spans repos).
@@ -367,10 +365,10 @@ module Ontoportal
 
       # Returns :passed, :failed or :skipped. A component is skipped (not
       # failed) when it can't exercise the target: it isn't on the testkit yet,
-      # or its Gemfile doesn't source the target gem from git, so a Bundler
-      # local override can't reach it and a green run would test the locked
-      # version instead.
-      def run_stack_component!(name:, target:, overrides:, tasks:, root:)
+      # or its Gemfile doesn't source the target gem from git, so there is no
+      # entry to rewrite to the vendored copy and a green run would test the
+      # locked version instead.
+      def run_stack_component!(name:, target:, overrides:, tasks:, root:, run_id:)
         # A component that is itself overridden (the target, or a co-override)
         # runs its own suite on that ref, not on the sibling checkout.
         source = overrides[name] || resolve_component_source!(name: name, root: root)
@@ -401,7 +399,10 @@ module Ontoportal
         return :failed unless run_or_warn!(unlock_command(vendored.keys), chdir: workdir)
         return :failed unless run_or_warn!(%w[bundle install], chdir: workdir)
         return :failed unless overrides_loaded?(name: name, workdir: workdir, gem_names: vendored.keys)
-        return :failed unless run_testkit_task_or_warn!(task_name: "test:testkit:init[force]", chdir: workdir)
+        # init names the compose projects after COMPONENT_NAME; the run id keeps
+        # them apart from another walk's copy of the same component.
+        init_env = {"COMPONENT_NAME" => "#{name}-xs#{run_id}"}
+        return :failed unless run_testkit_task_or_warn!(task_name: "test:testkit:init[force]", chdir: workdir, env: init_env)
         return :failed unless stage_overrides_in_dockerfile!(name: name, workdir: workdir)
 
         # Run every requested task even if one fails, so a single backend's
@@ -447,10 +448,10 @@ module Ontoportal
         nil
       end
 
-      # Bundler refuses a local override whose checkout doesn't contain the
-      # revision Gemfile.lock pins ("does not contain such commit"); the
-      # integration smoke runner still uses one for the testkit. Unlock only
-      # the overridden gems; --conservative keeps every other locked version.
+      # Re-resolve only the overridden gems after their source changed (the
+      # walk's path: rewrite, or the smoke runner's local.ontoportal_testkit,
+      # which Bundler rejects while the lock pins a revision the checkout lacks).
+      # --conservative keeps every other locked version.
       def unlock_command(gem_names)
         ["bundle", "lock", "--update", *gem_names, "--conservative"]
       end

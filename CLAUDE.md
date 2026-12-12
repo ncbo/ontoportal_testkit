@@ -41,8 +41,8 @@ bundle exec rake test:testkit:integration:stack:goo
 bundle exec rake test:testkit:integration:stack:sparql_client            # alias: test:testkit:integration:sparql_client
 ```
 
-`test:testkit:integration:stack:<gem>` extends the smoke runner: for each dependent in
-`IntegrationTasks::STACK_TARGETS[<gem>]` it vendors the gem under test and this testkit into the
+`test:testkit:integration:stack:<gem>` extends the smoke runner: it walks every library above the gem in
+`STACK_TARGETS` (sparql-client -> goo -> OLD), then `STACK_APPS`. For each component it vendors the gem under test and this testkit into the
 copy under `.optk-overrides/`, rewrites their Gemfile entries to `path:`, unlocks just those gems,
 checks `bundle info --path` resolves to the vendored copies, then runs the backend tasks. Components without `ontoportal_testkit` in
 their Gemfile, or that don't source the gem from git, are reported as skipped rather than run

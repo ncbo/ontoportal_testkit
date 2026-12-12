@@ -240,7 +240,7 @@ When you change `ontologies_linked_data`, `goo` or `sparql-client`, run the comp
 ```bash
 bundle exec rake test:testkit:integration:stack:ontologies_linked_data   # api, annotator, recommender, cron
 bundle exec rake test:testkit:integration:stack:goo                      # OLD + the above
-bundle exec rake test:testkit:integration:stack:sparql_client            # goo, OLD, api, annotator, cron
+bundle exec rake test:testkit:integration:stack:sparql_client            # goo + all of the above
 ```
 
 Each component is copied (sibling checkout under `../`, else cloned) into a tmpdir. The gem under test and this testkit are vendored into the copy under `.optk-overrides/` (their working trees: uncommitted edits and untracked, non-ignored files included), the copy's `Gemfile` entries are rewritten to `path:` sources, and the copy's tests run. The walk prints where each overridden gem loads from and fails the component if it isn't the vendored copy. A component is **skipped**, not failed, when it isn't on the testkit yet or doesn't source the gem from git (the override can't reach it); the summary lists passed, failed and skipped separately, and a run where everything was skipped fails.
@@ -249,7 +249,7 @@ Env vars, with `<KEY>` = `OLD`, `GOO` or `SPARQL_CLIENT`:
 
 - `OPTK_<KEY>_PATH` — checkout of the gem under test (default: sibling `../<gem>`)
 - `OPTK_<KEY>_REPO_BRANCH` / `OPTK_<KEY>_REPO_REF` / `OPTK_<KEY>_REPO_URL` — clone a branch or SHA instead
-- `OPTK_<KEY>_COMPONENTS` — comma-separated walk, overriding the default list
+- `OPTK_<KEY>_COMPONENTS` — comma-separated walk, overriding the default list (the libraries above the gem in `STACK_TARGETS`, then `STACK_APPS`)
 - `OPTK_<OTHER_KEY>_PATH` (or `_REPO_BRANCH` / `_REPO_REF` / `_REPO_URL`) — also override another stack gem, for a change that spans repos
 - `OPTK_STACK_BASE`, `OPTK_INTEGRATION_RAKE_TASKS` (default `test:docker:fs:container`), `OPTK_INTEGRATION_FAIL_FAST`
 
