@@ -52,7 +52,7 @@ Rake does not auto-discover task files inside a gem's `rakelib/`, so `tasks.rb` 
 
 `rakelib/docker_based_test.rake` composes each invocation from four directories under `docker/compose/`:
 
-- `base.yml` — always included; defines `test-container`, `redis-ut`, `solr-ut`, and all backend services gated by compose profiles (`fs`, `ag`, `vo`, `gd`, `container`).
+- `base.yml` — always included; defines `test-container`, `redis-ut`, `solr-ut`, and all backend services gated by compose profiles (`fs`, `ag`, `vo`, `gd`, `container`). `test-container` lists `TESTKIT_BASE_IMAGE` as a bare build arg on purpose: it is only passed when set in the environment, so the consumer Dockerfile's `RUBY_VERSION`/`DISTRO` defaults choose the base image. Don't give it a fallback value — that would override every component's Ruby version. `compose_base` unsets it when empty, since an empty value would reach `FROM` as a blank image name.
 - `backends/<key>.yml` — only added in `:container` mode; wires backend hostname/port env into `test-container`.
 - `services/<name>.yml` — one per entry in `dependency_services` (e.g. `mgrep.yml`). Independent of backend choice.
 - `runtime/no-ports.yml` + `runtime/no-ports-<service>.yml` — only in `:container` mode; strips host port bindings so parallel backend runs don't collide.
@@ -83,7 +83,11 @@ Each of these can be set individually when you want partial dev behavior.
 
 ### Init scaffolding
 
-`test:testkit:init` renders four files into a consumer repo from `templates/init/`: the component config, a thin `Dockerfile` that `FROM`s `ontoportal/testkit-base`, the `rakelib/ontoportal_testkit.rake` loader, and a GitHub Actions workflow. `required_scaffold_paths` (config + the `dockerfile` it names, default `Dockerfile`) are preflight-checked before any `test:docker:*` task runs; missing files abort with a pointer to `init`.
+`test:testkit:init` renders four files into a consumer repo from `templates/init/`: the component config, a thin static `Dockerfile` that `FROM`s `${TESTKIT_BASE_IMAGE}` (written at the config's `dockerfile` path, default `Dockerfile`; skipped when `target:` is set, since that Dockerfile is the component's own), the `rakelib/ontoportal_testkit.rake` loader, and a GitHub Actions workflow. Re-running init keeps `dockerfile:`, `target:` and `base_image:`. `required_scaffold_paths` (config + the `dockerfile` it names) are preflight-checked before any `test:docker:*` task runs; missing files abort with a pointer to `init`, and `warn_ruby_drift` warns about places that would use a Ruby other than `.ruby-version`.
+
+### Base image
+
+`BaseImage` (`base_image.rb`) owns the `ontoportal/testkit-base:ruby<version>-<distro>` naming and the `docker buildx build` command. `ComponentConfig#base_image` is `base_image:` or the tag for the exact `.ruby-version` (bookworm); `DockerTasks#base_image` lets a non-empty `TESTKIT_BASE_IMAGE` env win, and `compose_base` passes the result as the `TESTKIT_BASE_IMAGE` build arg. `ensure_base_image!` runs before container tasks (once in the parent for `all:container`, so forked children don't build it concurrently): local image, else `docker pull`, else a local build from `docker/base/Dockerfile`. Docker Hub is a cache, not a requirement; only our own tags are pulled/built, other images are left to Docker.
 
 Running `init` without `[force]` prints a diff against existing files and prompts interactively before overwriting. Integration smoke runs pass `[force]` to avoid the prompt.
 

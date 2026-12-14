@@ -63,9 +63,12 @@ module Ontoportal
 
         # Re-running init keeps writing to the configured path, so it never
         # overwrites a component's own ./Dockerfile
-        dockerfile = (ENV["DOCKERFILE"] || Ontoportal::Testkit::ComponentConfig.new.dockerfile).to_s.strip
+        env_dockerfile = ENV["DOCKERFILE"].to_s.strip
+        dockerfile = env_dockerfile.empty? ? existing_config.dockerfile : env_dockerfile
+        target = existing_config.target
+        base_image = existing_config.raw["base_image"].to_s.strip
 
-        [
+        targets = [
           {
             path: Ontoportal::Testkit::ComponentConfig::DEFAULT_PATH,
             content: render_template(
@@ -73,6 +76,8 @@ module Ontoportal
               component_name: component_name,
               app_service: app_service,
               dockerfile: dockerfile,
+              target: target,
+              base_image: base_image,
               dependency_services: dependency_services
             )
           },
@@ -89,6 +94,22 @@ module Ontoportal
             content: read_template(template_path(".github", "workflows", "testkit-unit-tests.yml"))
           }
         ]
+
+        # A `target:` means the test image is a stage of the component's own
+        # multi-stage Dockerfile; the thin template has no such stage, so leave
+        # that file alone.
+        targets.reject! { |t| t[:path] == dockerfile } unless target.empty?
+        targets
+      end
+
+      # The component's current config, so re-running init keeps its
+      # `dockerfile:`, `target:` and `base_image:`. A config that no longer parses is ignored
+      # (and overwritten), so `init[force]` can repair it.
+      def existing_config
+        @existing_config ||= Ontoportal::Testkit::ComponentConfig.new
+      rescue ArgumentError => e
+        warn("Ignoring #{Ontoportal::Testkit::ComponentConfig::DEFAULT_PATH}: #{e.message}")
+        @existing_config = Ontoportal::Testkit::ComponentConfig.new(nil)
       end
 
       def template_path(*parts)

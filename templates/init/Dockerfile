@@ -1,6 +1,7 @@
-ARG RUBY_VERSION=3.4.13
-ARG DISTRO=bookworm
-ARG TESTKIT_BASE_IMAGE=ontoportal/testkit-base:ruby${RUBY_VERSION}-${DISTRO}
+# test:docker:* tasks pass TESTKIT_BASE_IMAGE for the Ruby in .ruby-version
+# (ontoportal/testkit-base:ruby<version>-bookworm), pulling or building it as
+# needed; this default only applies to a plain `docker build`.
+ARG TESTKIT_BASE_IMAGE=ontoportal/testkit-base:latest
 FROM ${TESTKIT_BASE_IMAGE}
 
 WORKDIR /app
