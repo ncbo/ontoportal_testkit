@@ -3,7 +3,7 @@ require_relative "lib/ontoportal/testkit/version"
 Gem::Specification.new do |spec|
   spec.name = "ontoportal_testkit"
   spec.version = Ontoportal::Testkit::VERSION
-  spec.authors = ["Alex Skrenchuk"]
+  spec.authors = ["Alex Skrenchuk", "Amine BOUKERFA"]
   spec.summary = "Shared Docker testkit and setup scaffolding for OntoPortal components"
   spec.description = "Provides reusable rake tasks, compose conventions, and init scaffolding for Docker-driven backend dependencies and test execution across OntoPortal components."
   spec.license = "MIT"
