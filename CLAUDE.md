@@ -103,17 +103,18 @@ Why it matters: [moby/moby#51758](https://github.com/moby/moby/issues/51758) (op
 29.x). A container whose first start fails on a port conflict has `NetworkSettings.Networks` wiped by
 the daemon's rollback, and every later start attaches no networking at all; the container-local
 healthchecks in `base.yml` still pass, so `up --wait` reports the stack healthy while nothing is
-reachable from the host. The preflight keeps that first failure from happening. When a host-mode
-`up` fails anyway, `compose_up` prints the `docker compose -p <scope> down` that clears it but leaves
-the containers in place, so the failed services' logs stay available. An earlier version also
-removed them automatically and re-checked published ports after `up` with a `--force-recreate`
-retry; both were dropped as more machinery than a now-rare race warrants.
+reachable from the host. The preflight keeps that first failure from happening, and
+`remove_created_containers!` removes any container of the project still in `created` state before
+the next `up`, so one that does fail can't be resurrected. Only `created` containers go: they never
+ran, so no logs are lost, and a failed run's exited containers stay for inspection. An earlier
+version tore down the whole project after a failed `up` and re-checked published ports after `up`
+with a `--force-recreate` retry; both were dropped as more machinery than the trigger needs.
 
 **Never pass `--remove-orphans` by default.** `with_container_stack` calls `compose_up` without the
 `container` profile, which makes `test-container` an orphan candidate; compose excludes
 `com.docker.compose.oneoff=True` containers today, but that is an undocumented implementation
 detail, not a contract.
 
-- Shell out via the helpers on `DockerTasks`: `shell?` echoes and returns a boolean, `shell!` is `shell? || abort_with`, and `capture` returns `[stdout, success, stderr]` without echoing (for the preflight, which runs on every `up`). There is deliberately no `capture!` — every caller wants its own failure policy. Use `Shellwords.escape` for any path interpolated into a compose command.
+- Shell out via the helpers on `DockerTasks`: `shell!` echoes and aborts on failure, and `capture` returns `[stdout, success, stderr]` without echoing (for the preflight and `created`-container sweep, which run on every `up`). There is deliberately no `capture!` — every caller wants its own failure policy. Use `Shellwords.escape` for any path interpolated into a compose command.
 - **Any** raw compose invocation must go through `compose_base`, which exports `OPTK_TESTKIT_ROOT`. `base.yml` declares `${OPTK_TESTKIT_ROOT:?…}`, so a bare `docker compose` call hard-fails with `error while interpolating services.virtuoso-ut.volumes.[]: required variable OPTK_TESTKIT_ROOT is missing a value`.
 - Env-var overrides are prefixed `OPTK_` (testkit) or `GOO_` (backend wiring consumed by the component's test code).

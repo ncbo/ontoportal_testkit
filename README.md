@@ -182,7 +182,8 @@ You can also set these flags independently if you only want part of the behavior
 ### Host Port Conflicts
 
 Host-Ruby tasks (`test:docker:fs`, `test:docker:up[fs]`, …) publish backend ports on the host so
-your local Ruby can reach them. Running two OntoPortal components at once therefore collides:
+your local Ruby can reach them. (`test:docker:<backend>` is a host-Ruby task unless it has been
+switched to run in a container.) Running two OntoPortal components at once therefore collides:
 
 | Task | Host ports published |
 | --- | --- |
@@ -224,14 +225,9 @@ One escape hatch, off by default: `OPTK_TEST_DOCKER_SKIP_PORT_CHECKS=1` skips th
 container whose first start fails on a port conflict loses its network config, and every later
 start attaches no networking at all. Because the backend healthchecks in `base.yml` are
 container-local, `docker compose up --wait` then reports the stack **healthy while nothing is
-reachable from the host**. Catching the conflict before `up` keeps that from happening. If a
-host-mode `up` fails anyway, the testkit prints the command that clears the half-created containers:
-
-```bash
-docker compose -p <project> down
-```
-
-Run it before the next `up` if that `up` reports healthy but the tests can't reach the backends.
+reachable from the host**. Catching the conflict before `up` keeps that from happening, and every
+`up` first removes any of the project's containers still in that `created` state, so one that does
+fail can't come back portless. Those containers never started, so no logs are lost.
 
 ### Compose Port Contract Check
 

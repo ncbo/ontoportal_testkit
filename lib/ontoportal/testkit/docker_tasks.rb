@@ -227,13 +227,9 @@ module Ontoportal
         end
       end
 
-      def shell?(cmd)
-        puts "Running: #{cmd}"
-        system(cmd) ? true : false
-      end
-
       def shell!(cmd)
-        shell?(cmd) || abort_with("Command failed: #{cmd}")
+        puts "Running: #{cmd}"
+        system(cmd) || abort_with("Command failed: #{cmd}")
       end
 
       # [stdout, success, stderr], without echoing — these run on every `up` and
@@ -243,7 +239,7 @@ module Ontoportal
       # declares `${OPTK_TESTKIT_ROOT:?...}`.
       #
       # No `capture!` counterpart: callers want their own failure policy (abort
-      # with the output for `config`, fail open for the `docker ps` attribution).
+      # with the output for `config`, fail open for `ps`).
       def capture(cmd)
         out, err, status = Open3.capture3(cmd)
         [out, status.success?, err]
@@ -460,29 +456,32 @@ module Ontoportal
       end
 
       # Every task that brings containers up funnels through here, so the host
-      # port guards live here rather than at the call sites. That is also what
-      # makes them correct for with_container_stack, which passes a narrowed
+      # port preflight lives here rather than at the call sites. That is also
+      # what makes it correct for with_container_stack, which passes a narrowed
       # profile list — deriving the port set from the `profiles:` argument is
       # automatically right, where deriving it at the call site would not be.
       def compose_up(files:, profiles:, compose_scope:)
         ensure_testkit_initialized!
         bindings = configured_port_bindings(files: files, profiles: profiles, compose_scope: compose_scope)
         ensure_host_ports_available!(bindings, compose_scope: compose_scope)
+        remove_created_containers!(files: files, profiles: profiles, compose_scope: compose_scope)
+        shell!("#{compose_base(files, compose_scope: compose_scope)} #{profile_flags(profiles)} up -d --wait --wait-timeout #{timeout}")
+        mark_compose_started!(compose_scope)
+      end
 
-        cmd = "#{compose_base(files, compose_scope: compose_scope)} #{profile_flags(profiles)} up -d --wait --wait-timeout #{timeout}"
-        return mark_compose_started!(compose_scope) if shell?(cmd)
+      # A container whose first start failed (a port conflict, say) is left in
+      # `created` state, and Docker Engine starts it later with no networking at
+      # all (moby/moby#51758, unfixed as of Engine 29.x): healthy by its
+      # container-local healthcheck, unreachable from the host. Remove just
+      # those before `up`. They never ran, so no logs are lost; running and
+      # exited containers are left alone.
+      def remove_created_containers!(files:, profiles:, compose_scope:)
+        out, ok = capture("#{compose_base(files, compose_scope: compose_scope)} #{profile_flags(profiles)} ps -a --status created -q")
+        ids = ok ? out.split : []
+        return if ids.empty?
 
-        # Containers a failed host-mode `up` leaves in `created` state can later
-        # start with no networking at all (moby/moby#51758): healthy, but not
-        # reachable from the host. Say how to clear them rather than removing
-        # them here, so the failed services' logs stay available.
-        unless bindings.empty?
-          warn(
-            "If a later `up` of #{compose_scope} reports healthy but its host ports are unreachable, " \
-            "clear the project first: docker compose -p #{compose_scope} down (moby/moby#51758)"
-          )
-        end
-        abort_with("Command failed: #{cmd}")
+        puts "Removing #{ids.size} container(s) of #{compose_scope} left in `created` state by an earlier failed start (moby/moby#51758)"
+        shell!("docker rm -f #{ids.map { |id| Shellwords.escape(id) }.join(" ")}")
       end
 
       def compose_down(files:, compose_scope:, profiles: [])
