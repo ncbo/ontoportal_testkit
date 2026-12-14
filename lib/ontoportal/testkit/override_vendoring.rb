@@ -1,4 +1,5 @@
 require "fileutils"
+require_relative "component_config"
 require_relative "integration_shell"
 
 module Ontoportal
@@ -67,9 +68,21 @@ module Ontoportal
       # The rendered Dockerfile copies only Gemfile*/*.gemspec before its
       # `bundle install`; path gems must be in the image by then. Patch the
       # throwaway copy's Dockerfile, not the shared template, so consumer repos
-      # are unaffected.
+      # are unaffected. Uses the copy's configured `dockerfile:` path, which the
+      # test image is built from.
       def stage_overrides_in_dockerfile!(name:, workdir:)
-        dockerfile = File.join(workdir, "Dockerfile")
+        config_path = File.join(workdir, ComponentConfig::DEFAULT_PATH)
+        dockerfile = File.expand_path(ComponentConfig.new(config_path).dockerfile, workdir)
+        # Never patch a file outside the throwaway copy: an absolute or ../
+        # `dockerfile:` would point back at a real checkout.
+        unless dockerfile.start_with?(File.expand_path(workdir) + File::SEPARATOR)
+          warn("#{name}: test Dockerfile #{dockerfile} is outside the copy at #{workdir}; refusing to patch it")
+          return false
+        end
+        unless File.file?(dockerfile)
+          warn("#{name}: test Dockerfile #{dockerfile} not found")
+          return false
+        end
         content = File.read(dockerfile)
         anchor = /^COPY Gemfile\*[^\n]*$/
         unless content.match?(anchor)
