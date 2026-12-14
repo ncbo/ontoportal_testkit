@@ -14,6 +14,7 @@ unless defined?(Ontoportal::Testkit::TASKS_FILE_LOADED)
         config.rake
         docker_based_test.rake
         init.rake
+        ontology_debug.rake
       ].freeze
 
       def self.load_tasks!
