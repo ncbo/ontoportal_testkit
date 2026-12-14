@@ -165,7 +165,7 @@ Running `init` without `[force]` prints a diff against existing files and prompt
 
 - Ruby 3.1+ (`required_ruby_version`).
 - Lint with `standardrb` — the `Rakefile` loads `standard/rake`, so `rake standard` also works.
-- Shell out via the helpers on `DockerTasks`: `shell?` echoes and returns a boolean, `shell!` is `shell? || abort_with`, and `capture` returns `[combined_output, success]` without echoing (for the checks that run on every `up`). There is deliberately no `capture!` — every caller wants its own failure policy. Use `Shellwords.escape` for any path interpolated into a compose command.
+- Shell out via the helpers on `DockerTasks`: `shell?` echoes and returns a boolean, `shell!` is `shell? || abort_with`, and `capture` returns `[stdout, success, stderr]` without echoing (for the checks that run on every `up`). There is deliberately no `capture!` — every caller wants its own failure policy. Use `Shellwords.escape` for any path interpolated into a compose command.
 - **Any** raw compose invocation must go through `compose_base`, which exports `OPTK_TESTKIT_ROOT`. `base.yml` declares `${OPTK_TESTKIT_ROOT:?…}`, so a bare `docker compose` call hard-fails with `error while interpolating services.virtuoso-ut.volumes.[]: required variable OPTK_TESTKIT_ROOT is missing a value`.
 - `docker compose ps --format json` emits NDJSON on v2.21+ and a JSON array before that; parse it with `parse_compose_json_stream`, which accepts either and never raises.
 - Env-var overrides are prefixed `OPTK_` (testkit) or `GOO_` (backend wiring consumed by the component's test code).

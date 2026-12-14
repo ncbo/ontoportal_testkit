@@ -236,16 +236,17 @@ module Ontoportal
         shell?(cmd) || abort_with("Command failed: #{cmd}")
       end
 
-      # Combined stdout+stderr plus success, without echoing — these run on every
-      # `up` and shouldn't spam the log. String form is required: compose_base
+      # [stdout, success, stderr], without echoing — these run on every `up` and
+      # shouldn't spam the log. Callers parse stdout as JSON, so stderr (compose
+      # warnings) is kept apart from it. String form is required: compose_base
       # prefixes `OPTK_TESTKIT_ROOT=...` as a shell assignment, and base.yml
       # declares `${OPTK_TESTKIT_ROOT:?...}`.
       #
       # No `capture!` counterpart: every caller here wants its own failure policy
       # (abort with the captured output for `config`, fail open for `ps`).
       def capture(cmd)
-        out, status = Open3.capture2e(cmd)
-        [out, status.success?]
+        out, err, status = Open3.capture3(cmd)
+        [out, status.success?, err]
       end
 
       def keep_containers?
@@ -495,7 +496,7 @@ module Ontoportal
           force_recreate: env_true?("OPTK_TEST_DOCKER_FORCE_RECREATE")
         )
 
-        missing = missing_published_ports(compose_scope: compose_scope, expected: expected)
+        missing = missing_published_ports(files: files, compose_scope: compose_scope, expected: expected)
         return if missing.empty?
 
         warn(
@@ -505,7 +506,7 @@ module Ontoportal
         )
         compose_up_attempt!(files: files, profiles: profiles, compose_scope: compose_scope, force_recreate: true)
 
-        still_missing = missing_published_ports(compose_scope: compose_scope, expected: expected)
+        still_missing = missing_published_ports(files: files, compose_scope: compose_scope, expected: expected)
         return if still_missing.empty?
 
         abort_with(stale_bindings_message(compose_scope: compose_scope, expected: expected, missing: still_missing))
@@ -567,9 +568,9 @@ module Ontoportal
           "config --format json"
         ].reject(&:empty?).join(" ")
 
-        out, ok = capture(cmd)
+        out, ok, err = capture(cmd)
         # Not a false positive worth tolerating: `up` would fail on the same input.
-        abort_with("Could not resolve compose config for project #{compose_scope}:\n#{out}") unless ok
+        abort_with("Could not resolve compose config for project #{compose_scope}:\n#{err}#{out}") unless ok
 
         parsed = parse_compose_config(out, compose_scope: compose_scope)
         services = parsed.is_a?(Hash) ? parsed["services"] : nil
@@ -699,10 +700,13 @@ module Ontoportal
       # every run, doubling the cost of stacks like GraphDB that re-initialize
       # from scratch. Compares "missing", never "extra", so adding a service to
       # base.yml cannot false-positive.
-      def missing_published_ports(compose_scope:, expected:)
+      def missing_published_ports(files:, compose_scope:, expected:)
         return [] if expected.empty? || skip_port_checks?
 
-        out, ok = capture("docker compose -p #{Shellwords.escape(compose_scope)} ps --format json")
+        # Through compose_base, like every other compose call: a bare
+        # `docker compose -p` would load whatever compose file the consumer's
+        # cwd holds, and fail open if that file doesn't resolve.
+        out, ok = capture("#{compose_base(files, compose_scope: compose_scope)} ps --format json")
         return [] unless ok
 
         containers = parse_compose_json_stream(out)
