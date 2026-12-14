@@ -1,6 +1,7 @@
 require "fileutils"
 require "tmpdir"
-require_relative "integration_config"
+require_relative "integration_shell"
+require_relative "override_vendoring"
 
 module Ontoportal
   module Testkit
@@ -8,7 +9,10 @@ module Ontoportal
     # component, points it at this testkit checkout, then invokes one or more
     # rake tasks inside the component. Not loaded by consumer repos via
     # `require "ontoportal/testkit/tasks"` — see COMPONENT_TASK_FILES.
+    # The cross-stack walk lives in StackWalk.
     class IntegrationTasks
+      include OverrideVendoring
+
       REPO_TASKS = %i[goo ontologies_linked_data ontologies_api].freeze
 
       def component(component_path_env:)
@@ -24,7 +28,7 @@ module Ontoportal
           workdir = File.join(tmpdir, File.basename(source_path))
           FileUtils.cp_r(source_path, workdir)
           checkout_repo_selector!(workdir: workdir, repo_ref: repo_ref, repo_branch: repo_branch)
-          run_component_integration!(workdir: workdir)
+          run_component_integration!(name: File.basename(source_path), workdir: workdir)
         end
       end
 
@@ -34,7 +38,7 @@ module Ontoportal
         Dir.mktmpdir("optk-#{repo_name}-smoke-") do |tmpdir|
           workdir = File.join(tmpdir, "component")
           clone_component_repo!(repo_url: url, workdir: workdir)
-          run_component_integration!(workdir: workdir)
+          run_component_integration!(name: repo_name.to_s, workdir: workdir)
         end
       end
 
@@ -47,17 +51,7 @@ module Ontoportal
       private
 
       def integration_tasks
-        raw = (ENV["OPTK_INTEGRATION_RAKE_TASKS"] || "test:docker:fs:container").to_s
-        tasks = raw.split(",").map(&:strip).reject(&:empty?)
-        abort("No integration tasks resolved. Set OPTK_INTEGRATION_RAKE_TASKS.") if tasks.empty?
-        tasks
-      end
-
-      def repo_org
-        env_value = ENV["OPTK_COMPONENT_REPO_ORG"].to_s.strip
-        return env_value unless env_value.empty?
-
-        integration_config.repo_org
+        integration_task_list(default: "test:docker:fs:container")
       end
 
       def repo_ref
@@ -70,14 +64,6 @@ module Ontoportal
 
       def integration_components
         integration_config.components.map(&:to_s).map(&:strip).reject(&:empty?).uniq
-      end
-
-      def integration_config
-        @integration_config ||= Ontoportal::Testkit::IntegrationConfig.new
-      end
-
-      def testkit_root
-        Ontoportal::Testkit.root
       end
 
       def clone_component_repo!(repo_url:, workdir:)
@@ -97,24 +83,13 @@ module Ontoportal
         run_or_abort!(["git", "checkout", "-B", repo_branch, "FETCH_HEAD"], chdir: workdir)
       end
 
-      def run_component_integration!(workdir:)
-        point_bundler_at_local_testkit!(workdir: workdir)
-        run_or_abort!(%w[bundle install], chdir: workdir)
-        run_testkit_task_or_abort!(task_name: "test:testkit:init[force]", chdir: workdir)
+      def run_component_integration!(name:, workdir:)
+        # Drop the source checkout's own Bundler settings (local.<gem>
+        # overrides, BUNDLE_PATH, ...): they'd change what the smoke run tests.
+        FileUtils.rm_rf(File.join(workdir, ".bundle"))
 
-        integration_tasks.each do |task_name|
-          run_testkit_task_or_abort!(task_name: task_name, chdir: workdir)
-        end
-      end
-
-      # Force the temp component copy to use this testkit checkout instead of
-      # whatever git source its Gemfile declares. Uses Bundler's native
-      # `local.<gem>` override so we don't rewrite the Gemfile. Requires the
-      # consumer Gemfile to already declare ontoportal_testkit via a git/github
-      # source on the same branch this checkout is on.
-      def point_bundler_at_local_testkit!(workdir:)
         gemfile = File.join(workdir, "Gemfile")
-        unless File.read(gemfile).match?(/^\s*gem\s+["']ontoportal_testkit["']/)
+        unless declares_gem?(File.read(gemfile), "ontoportal_testkit")
           abort(
             "Component Gemfile does not declare ontoportal_testkit. " \
             "Add `gem 'ontoportal_testkit', github: '<org>/ontoportal_testkit', branch: '<branch>'` " \
@@ -122,39 +97,17 @@ module Ontoportal
           )
         end
 
-        run_or_abort!(
-          ["bundle", "config", "--local", "local.ontoportal_testkit", testkit_root],
-          chdir: workdir
-        )
-      end
+        overrides = {"ontoportal_testkit" => testkit_root}
+        abort("#{name}: couldn't vendor ontoportal_testkit into #{gemfile}") unless vendor_overrides!(name: name, workdir: workdir, sources: overrides)
+        run_or_abort!(unlock_command(overrides.keys), chdir: workdir)
+        run_or_abort!(%w[bundle install], chdir: workdir)
+        abort("#{name}: ontoportal_testkit doesn't load from #{OVERRIDES_DIR}") unless overrides_loaded?(name: name, workdir: workdir, gem_names: overrides.keys)
+        run_testkit_task_or_abort!(task_name: "test:testkit:init[force]", chdir: workdir)
+        abort("#{name}: couldn't stage #{OVERRIDES_DIR} in the Dockerfile") unless stage_overrides_in_dockerfile!(name: name, workdir: workdir)
 
-      def run_testkit_task_or_abort!(task_name:, chdir:)
-        ruby_cmd = <<~RUBY
-          require "rake"
-          require "ontoportal/testkit/tasks"
-          raw = ENV.fetch("OPTK_TASK")
-          match = raw.match(/\\A([^\\[]+)\\[(.*)\\]\\z/)
-          if match
-            name = match[1]
-            args = match[2].to_s.split(",").map(&:strip)
-            Rake::Task[name].invoke(*args)
-          else
-            Rake::Task[raw].invoke
-          end
-        RUBY
-
-        run_or_abort!(
-          ["bundle", "exec", "ruby", "-I", File.join(testkit_root, "lib"), "-e", ruby_cmd],
-          chdir: chdir,
-          env: {"OPTK_TASK" => task_name}
-        )
-      end
-
-      def run_or_abort!(cmd, chdir:, env: {})
-        cmd_display = cmd.join(" ")
-        puts "Running in #{chdir}: #{cmd_display}"
-        ok = system(env, *cmd, chdir: chdir)
-        abort("Command failed (#{cmd_display})") unless ok
+        integration_tasks.each do |task_name|
+          run_testkit_task_or_abort!(task_name: task_name, chdir: workdir)
+        end
       end
     end
   end

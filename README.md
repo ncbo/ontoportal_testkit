@@ -190,6 +190,8 @@ You can run an opt-in smoke test against a local component checkout (for example
 OPTK_COMPONENT_PATH=../goo bundle exec rake test:testkit:integration:component
 ```
 
+This testkit's working tree (uncommitted edits included) is vendored into the copy under `.optk-overrides/ontoportal_testkit`, the copy's `Gemfile` entry is rewritten to a `path:` source, and the copy's rendered `Dockerfile` gets a `COPY .optk-overrides` line, so container tasks test your local testkit without pushing it. The component's `Gemfile` must already declare `ontoportal_testkit` on one line from a `git:`/`github:` source.
+
 By default, this runs `test:docker:fs:container` in the temporary component copy.
 You can override the task list:
 
@@ -232,6 +234,34 @@ components:
 
 This file is intended for maintaining `ontoportal_testkit` itself.
 It is not required for regular component usage of testkit tasks.
+
+### Cross-stack: test a change against its dependents
+
+When you change `ontologies_linked_data`, `goo` or `sparql-client`, run the components that depend on it against your checkout:
+
+```bash
+bundle exec rake test:testkit:integration:stack:ontologies_linked_data   # api, annotator, recommender, cron
+bundle exec rake test:testkit:integration:stack:goo                      # OLD + the above
+bundle exec rake test:testkit:integration:stack:sparql_client            # goo + all of the above
+```
+
+Each component is copied (sibling checkout under `../`, else cloned) into a tmpdir. The gem under test and this testkit are vendored into the copy under `.optk-overrides/` (their working trees: uncommitted edits and untracked, non-ignored files included), the copy's `Gemfile` entries are rewritten to `path:` sources, and the copy's tests run. The walk prints where each overridden gem loads from and fails the component if it isn't the vendored copy. A component is **skipped**, not failed, when it isn't on the testkit yet or doesn't source the gem from git (the override can't reach it); the summary lists passed, failed and skipped separately, and a run where everything was skipped fails.
+
+Env vars, with `<KEY>` = `OLD`, `GOO` or `SPARQL_CLIENT`:
+
+- `OPTK_<KEY>_PATH` — checkout of the gem under test (default: sibling `../<gem>`)
+- `OPTK_<KEY>_REPO_BRANCH` / `OPTK_<KEY>_REPO_REF` / `OPTK_<KEY>_REPO_URL` — clone a branch or SHA instead
+- `OPTK_<KEY>_COMPONENTS` — comma-separated walk, overriding the default list (the libraries above the gem in `StackWalk::TARGETS`, then `StackWalk::APPS`)
+- `OPTK_<OTHER_KEY>_PATH` (or `_REPO_BRANCH` / `_REPO_REF` / `_REPO_URL`) — also override another stack gem, for a change that spans repos
+- `OPTK_STACK_BASE`, `OPTK_INTEGRATION_RAKE_TASKS` (default `test:docker:fs:container`), `OPTK_INTEGRATION_FAIL_FAST`
+
+Container tasks are the default: the vendored overrides are in the build context and the walk adds a `COPY .optk-overrides` line to the copy's rendered `Dockerfile`, so the image's `bundle install` uses them, and no host ports are bound, so the walk can run beside other test stacks. Host tasks (`test:docker:<backend>`) also work but bind the backends' usual host ports (6379, 8983, 9000, ...). Either way the host runs `bundle install` for each component, since the rake tasks that drive Docker run there.
+
+```bash
+OPTK_OLD_REPO_BRANCH=my-feature \
+OPTK_INTEGRATION_RAKE_TASKS=test:docker:fs:container,test:docker:ag:container \
+bundle exec rake test:testkit:integration:stack:ontologies_linked_data
+```
 
 Optional clone controls:
 
