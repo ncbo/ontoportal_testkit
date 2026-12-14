@@ -215,69 +215,23 @@ components at the same time:**
 bundle exec rake test:docker:fs:container
 ```
 
-Two escape hatches, both off by default:
+One escape hatch, off by default: `OPTK_TEST_DOCKER_SKIP_PORT_CHECKS=1` skips the preflight, and
+`docker compose up` will then fail on bind instead.
 
-- `OPTK_TEST_DOCKER_SKIP_PORT_CHECKS=1` — skip the preflight *and* the post-`up` verification.
-  `docker compose up` will then fail on bind instead.
-- `OPTK_TEST_DOCKER_FORCE_RECREATE=1` — always pass `--force-recreate`. Costly for GraphDB and
-  AllegroGraph, which re-initialize from scratch on every recreate.
-
-#### Why the checks exist
+#### Why the check exists
 
 [moby/moby#51758](https://github.com/moby/moby/issues/51758) (unfixed as of Docker Engine 29.x): a
 container whose first start fails on a port conflict loses its network config, and every later
 start attaches no networking at all. Because the backend healthchecks in `base.yml` are
 container-local, `docker compose up --wait` then reports the stack **healthy while nothing is
-reachable from the host**. Two guards keep that state unreachable:
-
-- A failed `up` tears down the containers it partially created, so none survive to be resurrected.
-  Set `OPTK_KEEP_CONTAINERS=1` to keep them for inspection instead — the warning prints the
-  `docker compose -p <project> down` needed to clear them.
-- After a successful `up`, the ports that were supposed to be published are verified against
-  `docker compose ps`. A mismatch triggers exactly one `--force-recreate` retry, then aborts.
-
-## Integration Smoke Test Against a Real Component
-
-These integration smoke tasks are maintainer-focused for the `ontoportal_testkit` repo.
-They are not loaded by default in consumer component repos via `require "ontoportal/testkit/tasks"`.
-
-You can run an opt-in smoke test against a local component checkout (for example `goo`) using a temporary copy, so your original checkout is not modified:
+reachable from the host**. Catching the conflict before `up` keeps that from happening. If a
+host-mode `up` fails anyway, the testkit prints the command that clears the half-created containers:
 
 ```bash
-OPTK_COMPONENT_PATH=../goo bundle exec rake test:testkit:integration:component
+docker compose -p <project> down
 ```
 
-This testkit's working tree (uncommitted edits included) is vendored into the copy under `.optk-overrides/ontoportal_testkit`, the copy's `Gemfile` entry is rewritten to a `path:` source, and the copy's rendered `Dockerfile` gets a `COPY .optk-overrides` line, so container tasks test your local testkit without pushing it. The component's `Gemfile` must already declare `ontoportal_testkit` on one line from a `git:`/`github:` source.
-
-By default, this runs `test:docker:fs:container` in the temporary component copy.
-You can override the task list:
-
-```bash
-OPTK_COMPONENT_PATH=../goo \
-OPTK_INTEGRATION_RAKE_TASKS=test:docker:fs,test:docker:ag \
-bundle exec rake test:testkit:integration:component
-```
-
-If the component is not yet compatible with your host Ruby test stack, keep it container-only:
-
-```bash
-OPTK_INTEGRATION_RAKE_TASKS=test:docker:fs:container \
-bundle exec rake test:testkit:integration:goo
-```
-
-You can also run smoke tests directly against fresh component clones:
-
-```bash
-bundle exec rake test:testkit:integration:goo
-bundle exec rake test:testkit:integration:ontologies_linked_data
-bundle exec rake test:testkit:integration:ontologies_api
-```
-
-Or run all components listed in `.ontoportal-testkit.integration.yml`:
-
-```bash
-bundle exec rake test:testkit:integration:configured
-```
+Run it before the next `up` if that `up` reports healthy but the tests can't reach the backends.
 
 ### Compose Port Contract Check
 

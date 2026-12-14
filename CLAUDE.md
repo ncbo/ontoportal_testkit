@@ -82,8 +82,8 @@ Profile selection mirrors this: `selected_profiles(key, container:)` returns `[b
 
 ### Host port safety
 
-`compose_up` is the single funnel for every task that starts containers, so all three host-port
-guards live there rather than at call sites. That is also what makes them *correct* for
+`compose_up` is the single funnel for every task that starts containers, so the host-port preflight
+lives there rather than at call sites. That is also what makes it *correct* for
 `with_container_stack`, which passes a narrowed profile list (`profiles - ["container"]`) — deriving
 the port set from `compose_up`'s own `profiles:` argument is automatically right, where deriving it
 at the call site would use the wrong list.
@@ -91,81 +91,29 @@ at the call site would use the wrong list.
 - `configured_port_bindings` gets the expected ports from `docker compose config --format json` over
   the same file set and profiles. So `base.yml` stays the single source of truth, and `:container`
   mode is inert by construction — `runtime/no-ports*.yml` strip every `ports` entry, so the set is
-  empty and all three guards return early.
+  empty and the preflight returns early.
 - **Preflight** (`ensure_host_ports_available!`): a `TCPServer` bind probe on both `0.0.0.0` and
   `[::]`, counting **only** `EADDRINUSE` as a conflict — IPv6 being unavailable or a sandboxed bind
   means "unknown, allow through", because a false positive blocks a legitimate run while a false
-  negative just defers to compose, which now cleans up after itself. `docker ps --filter publish=`
-  attributes each conflict, and **suppresses it when the holder's `com.docker.compose.project`
-  equals our `compose_scope`** — without that, `up[fs]` → `test:docker:fs` would abort on its own
-  stack.
-- **Post-`up` verification** (`missing_published_ports`): compares `docker compose ps`'s
-  `Publishers` against the expected set. Checks "missing", never "extra", so adding a service can't
-  false-positive. Fails open at every step — a bug here would silently `--force-recreate` on every
-  run, and gd/ag pay 30-60s each time.
+  negative just defers to compose's own bind error. `docker ps --filter publish=` attributes each
+  conflict, and **suppresses it when the holder's `com.docker.compose.project` equals our
+  `compose_scope`** — without that, `up[fs]` → `test:docker:fs` would abort on its own stack.
 
-All of this exists because of [moby/moby#51758](https://github.com/moby/moby/issues/51758) (open as
-of Engine 29.x): a container whose first start fails on a port conflict has
-`NetworkSettings.Networks` wiped by the daemon's rollback, and every later start attaches no
-networking at all. `HostConfig.PortBindings` survives but is never applied. Since the backend
-healthchecks in `base.yml` are container-local, `up --wait` reports the stack healthy while nothing
-is reachable from the host. Measured signature on a leftover container:
-`state=created PortBindings={"8983/tcp":[…]} Networks={}`.
-
-`cleanup_failed_compose_up!` is the load-bearing fix: a failed `up` tears down what it partially
-created, so nothing survives to be resurrected. It honors `OPTK_KEEP_CONTAINERS=1` (a failed run is
-the highest-value moment to inspect state) and warns with the recovery command when it does. The
-teardown is deliberately non-strict — a cleanup failure must not mask the original `up` failure.
-Note `compose_up_attempt!` leaves the started flag unset on the failure path on purpose: `abort_with`
-raises `SystemExit`, `with_backend_compose`'s `ensure` runs, sees `false`, and skips a redundant
-second `down`.
+Why it matters: [moby/moby#51758](https://github.com/moby/moby/issues/51758) (open as of Engine
+29.x). A container whose first start fails on a port conflict has `NetworkSettings.Networks` wiped by
+the daemon's rollback, and every later start attaches no networking at all; the container-local
+healthchecks in `base.yml` still pass, so `up --wait` reports the stack healthy while nothing is
+reachable from the host. The preflight keeps that first failure from happening. When a host-mode
+`up` fails anyway, `compose_up` prints the `docker compose -p <scope> down` that clears it but leaves
+the containers in place, so the failed services' logs stay available. An earlier version also
+removed them automatically and re-checked published ports after `up` with a `--force-recreate`
+retry; both were dropped as more machinery than a now-rare race warrants.
 
 **Never pass `--remove-orphans` by default.** `with_container_stack` calls `compose_up` without the
 `container` profile, which makes `test-container` an orphan candidate; compose excludes
 `com.docker.compose.oneoff=True` containers today, but that is an undocumented implementation
-detail, not a contract. `--force-recreate` is likewise self-heal-only (capped at one retry) plus an
-opt-in env var — defaulting it would destroy the container reuse that makes `up[fs]` →
-`test:docker:fs` fast.
+detail, not a contract.
 
-### Compose project scoping
-
-`compose_scope_name(key:, container:)` returns something like `goo-fs-container`, used as `docker compose -p <scope>`. This is what allows `test:docker:all:container` to fork one child process per backend and have them run in parallel without container/network name collisions. Any new task that brings up containers must derive its scope the same way, or concurrent runs will clobber each other.
-
-`compose_base` also exports `OPTK_TESTKIT_ROOT` so compose files can mount gem-packaged fixtures (e.g. `docker/fixtures/backends/virtuoso_initdb_d`) using an absolute path resolved at the gem's install location, not the consumer's CWD.
-
-### Dev-mode flags
-
-`container_dev_mode?` (via `OPTK_TEST_DOCKER_CONTAINER_DEV_MODE=1`, set by `*:container:dev` wrappers) is a meta-flag that flips three others to their dev defaults:
-
-- `OPTK_TEST_DOCKER_CONTAINER_BUILD=0` (skip `--build`)
-- `OPTK_TEST_DOCKER_CONTAINER_MOUNT_WORKDIR=1` (bind-mount `$PWD:/app`)
-- `OPTK_TEST_DOCKER_CONTAINER_BUNDLE_VOLUME=1` (named volume at `/usr/local/bundle`)
-
-Each of these can be set individually when you want partial dev behavior.
-
-### Config resolution
-
-`Ontoportal::Testkit::ComponentConfig` reads `.ontoportal-testkit.yml` from the consumer's CWD; `IntegrationConfig` reads `.ontoportal-testkit.integration.yml` from *this gem's root* (maintainer-only). Both use `YAML.safe_load` with no permitted classes — keep configs to plain scalar/hash/array YAML.
-
-### Init scaffolding
-
-`test:testkit:init` renders four files into a consumer repo from `templates/init/`: the component config, a thin static `Dockerfile` that `FROM`s `${TESTKIT_BASE_IMAGE}` (written at the config's `dockerfile` path, default `Dockerfile`; skipped when `target:` is set, since that Dockerfile is the component's own), the `rakelib/ontoportal_testkit.rake` loader, and a GitHub Actions workflow. Re-running init keeps `dockerfile:`, `target:` and `base_image:`. `required_scaffold_paths` (config + the `dockerfile` it names) are preflight-checked before any `test:docker:*` task runs; missing files abort with a pointer to `init`, and `warn_ruby_drift` warns about places that would use a Ruby other than `.ruby-version`.
-
-### Base image
-
-`BaseImage` (`base_image.rb`) owns the `ontoportal/testkit-base:ruby<version>-<distro>` naming and the `docker buildx build` command. `ComponentConfig#base_image` is `base_image:` or the tag for the exact `.ruby-version` (bookworm); `DockerTasks#base_image` lets a non-empty `TESTKIT_BASE_IMAGE` env win, and `compose_base` passes the result as the `TESTKIT_BASE_IMAGE` build arg. `ensure_base_image!` runs before container tasks (once in the parent for `all:container`, so forked children don't build it concurrently): local image, else `docker pull`, else a local build from `docker/base/Dockerfile`. Docker Hub is a cache, not a requirement; only our own tags are pulled/built, other images are left to Docker.
-
-Running `init` without `[force]` prints a diff against existing files and prompts interactively before overwriting. Integration smoke runs pass `[force]` to avoid the prompt.
-
-### Backend matrix
-
-`BACKENDS` (in `docker_based_test.rake`) is the single source of truth for the four backends and the host-side env vars (`GOO_BACKEND_NAME`, `GOO_PORT`, `GOO_PATH_*`) that `run_host_tests` exports before invoking `Rake::Task["test"]`. `backend_label` maps keys to display names. Changing a backend means touching this hash, the matching `docker/compose/backends/<key>.yml`, and the service definition in `base.yml`.
-
-## Conventions
-
-- Ruby 3.1+ (`required_ruby_version`).
-- Lint with `standardrb` — the `Rakefile` loads `standard/rake`, so `rake standard` also works.
-- Shell out via the helpers on `DockerTasks`: `shell?` echoes and returns a boolean, `shell!` is `shell? || abort_with`, and `capture` returns `[stdout, success, stderr]` without echoing (for the checks that run on every `up`). There is deliberately no `capture!` — every caller wants its own failure policy. Use `Shellwords.escape` for any path interpolated into a compose command.
+- Shell out via the helpers on `DockerTasks`: `shell?` echoes and returns a boolean, `shell!` is `shell? || abort_with`, and `capture` returns `[stdout, success, stderr]` without echoing (for the preflight, which runs on every `up`). There is deliberately no `capture!` — every caller wants its own failure policy. Use `Shellwords.escape` for any path interpolated into a compose command.
 - **Any** raw compose invocation must go through `compose_base`, which exports `OPTK_TESTKIT_ROOT`. `base.yml` declares `${OPTK_TESTKIT_ROOT:?…}`, so a bare `docker compose` call hard-fails with `error while interpolating services.virtuoso-ut.volumes.[]: required variable OPTK_TESTKIT_ROOT is missing a value`.
-- `docker compose ps --format json` emits NDJSON on v2.21+ and a JSON array before that; parse it with `parse_compose_json_stream`, which accepts either and never raises.
 - Env-var overrides are prefixed `OPTK_` (testkit) or `GOO_` (backend wiring consumed by the component's test code).

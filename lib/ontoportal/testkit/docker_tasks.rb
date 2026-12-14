@@ -237,39 +237,20 @@ module Ontoportal
       end
 
       # [stdout, success, stderr], without echoing — these run on every `up` and
-      # shouldn't spam the log. Callers parse stdout as JSON, so stderr (compose
-      # warnings) is kept apart from it. String form is required: compose_base
+      # shouldn't spam the log. `config` output is parsed as JSON, so stderr
+      # (compose warnings) is kept apart from it. String form is required: compose_base
       # prefixes `OPTK_TESTKIT_ROOT=...` as a shell assignment, and base.yml
       # declares `${OPTK_TESTKIT_ROOT:?...}`.
       #
-      # No `capture!` counterpart: every caller here wants its own failure policy
-      # (abort with the captured output for `config`, fail open for `ps`).
+      # No `capture!` counterpart: callers want their own failure policy (abort
+      # with the output for `config`, fail open for the `docker ps` attribution).
       def capture(cmd)
         out, err, status = Open3.capture3(cmd)
         [out, status.success?, err]
       end
 
-      def keep_containers?
-        env_true?("OPTK_KEEP_CONTAINERS")
-      end
-
       def skip_port_checks?
         env_true?("OPTK_TEST_DOCKER_SKIP_PORT_CHECKS")
-      end
-
-      # `docker compose ps --format json` emits NDJSON on v2.21+ and a JSON array
-      # before that. Accept either, and never raise — callers fail open.
-      def parse_compose_json_stream(raw)
-        text = raw.to_s.strip
-        return [] if text.empty?
-        return Array(JSON.parse(text)) if text.start_with?("[")
-
-        text.each_line.filter_map do |line|
-          stripped = line.strip
-          stripped.empty? ? nil : JSON.parse(stripped)
-        end
-      rescue JSON::ParserError
-        []
       end
 
       def cfg!(key)
@@ -487,74 +468,28 @@ module Ontoportal
         ensure_testkit_initialized!
         bindings = configured_port_bindings(files: files, profiles: profiles, compose_scope: compose_scope)
         ensure_host_ports_available!(bindings, compose_scope: compose_scope)
-        expected = bindings.map { |binding| binding[:port] }.uniq.sort
 
-        compose_up_attempt!(
-          files: files,
-          profiles: profiles,
-          compose_scope: compose_scope,
-          force_recreate: env_true?("OPTK_TEST_DOCKER_FORCE_RECREATE")
-        )
-
-        missing = missing_published_ports(files: files, compose_scope: compose_scope, expected: expected)
-        return if missing.empty?
-
-        warn(
-          "Project #{compose_scope} reported healthy but host port(s) #{missing.join(", ")} are not " \
-          "published (expected #{expected.join(", ")}). Recreating containers to clear stale " \
-          "bindings — see moby/moby#51758."
-        )
-        compose_up_attempt!(files: files, profiles: profiles, compose_scope: compose_scope, force_recreate: true)
-
-        still_missing = missing_published_ports(files: files, compose_scope: compose_scope, expected: expected)
-        return if still_missing.empty?
-
-        abort_with(stale_bindings_message(compose_scope: compose_scope, expected: expected, missing: still_missing))
-      end
-
-      def compose_up_attempt!(files:, profiles:, compose_scope:, force_recreate:)
-        up_flags = ["up", "-d", "--wait", "--wait-timeout", timeout.to_s]
-        up_flags << "--force-recreate" if force_recreate
-        cmd = [
-          compose_base(files, compose_scope: compose_scope),
-          profile_flags(profiles),
-          up_flags.join(" ")
-        ].reject(&:empty?).join(" ")
-
+        cmd = "#{compose_base(files, compose_scope: compose_scope)} #{profile_flags(profiles)} up -d --wait --wait-timeout #{timeout}"
         return mark_compose_started!(compose_scope) if shell?(cmd)
 
-        # The started flag stays unset on purpose: abort_with raises SystemExit,
-        # so with_backend_compose's ensure runs, sees false, and skips a second
-        # teardown. Cleanup already happened here.
-        cleanup_failed_compose_up!(files: files, profiles: profiles, compose_scope: compose_scope)
-        abort_with("docker compose up failed for project #{compose_scope}.")
-      end
-
-      # A failed `up` leaves containers in `created` state. Docker Engine
-      # resurrects those with no networking attached at all on the next start
-      # (moby/moby#51758, unfixed as of Engine 29.x), yielding a stack that passes
-      # container-local healthchecks while publishing nothing on the host. So they
-      # must not survive the failure that created them.
-      def cleanup_failed_compose_up!(files:, profiles:, compose_scope:)
-        if keep_containers?
+        # Containers a failed host-mode `up` leaves in `created` state can later
+        # start with no networking at all (moby/moby#51758): healthy, but not
+        # reachable from the host. Say how to clear them rather than removing
+        # them here, so the failed services' logs stay available.
+        unless bindings.empty?
           warn(
-            "OPTK_KEEP_CONTAINERS=1: leaving partially created containers for project " \
-            "#{compose_scope} in place. A later run may reuse them with stale port bindings " \
-            "(moby/moby#51758). Clear them with: docker compose -p #{compose_scope} down"
+            "If a later `up` of #{compose_scope} reports healthy but its host ports are unreachable, " \
+            "clear the project first: docker compose -p #{compose_scope} down (moby/moby#51758)"
           )
-          return
         end
-
-        puts "Removing partially created containers for project #{compose_scope}"
-        # Non-strict: a cleanup failure must not mask the original `up` failure.
-        compose_down(files: files, profiles: profiles, compose_scope: compose_scope, strict: false)
+        abort_with("Command failed: #{cmd}")
       end
 
-      def compose_down(files:, compose_scope:, profiles: [], strict: true)
-        return puts("OPTK_KEEP_CONTAINERS=1 set, skipping docker compose down") if keep_containers?
+      def compose_down(files:, compose_scope:, profiles: [])
+        return puts("OPTK_KEEP_CONTAINERS=1 set, skipping docker compose down") if ENV["OPTK_KEEP_CONTAINERS"] == "1"
 
         cmd = [compose_base(files, compose_scope: compose_scope), profile_flags(profiles), "down"].reject(&:empty?).join(" ")
-        strict ? shell!(cmd) : shell?(cmd)
+        shell!(cmd)
       end
 
       # Resolved host port bindings for a compose selection, straight from
@@ -634,7 +569,7 @@ module Ontoportal
       # Only EADDRINUSE counts as a conflict. IPv6 being unavailable
       # (EAFNOSUPPORT/EADDRNOTAVAIL) or a sandboxed bind (EACCES/EPERM) means
       # "unknown" — allow it through. A false positive blocks a legitimate run; a
-      # false negative merely defers to compose, which now cleans up after itself.
+      # false negative merely defers to compose's own bind error.
       #
       # TCPServer sets SO_REUSEADDR, so a port in TIME_WAIT does not false-positive.
       def port_bind_fails?(host, port)
@@ -692,48 +627,6 @@ module Ontoportal
         details = ["compose project: #{holder[:project].empty? ? "none" : holder[:project]}"]
         details << "service: #{holder[:service]}" unless holder[:service].empty?
         format("  %-6s held by container %s (%s)", conflict[:port], holder[:name], details.join(", "))
-      end
-
-      # Expected host ports that are not actually published after `up`.
-      #
-      # Fails open at every step — a bug here would silently force-recreate on
-      # every run, doubling the cost of stacks like GraphDB that re-initialize
-      # from scratch. Compares "missing", never "extra", so adding a service to
-      # base.yml cannot false-positive.
-      def missing_published_ports(files:, compose_scope:, expected:)
-        return [] if expected.empty? || skip_port_checks?
-
-        # Through compose_base, like every other compose call: a bare
-        # `docker compose -p` would load whatever compose file the consumer's
-        # cwd holds, and fail open if that file doesn't resolve.
-        out, ok = capture("#{compose_base(files, compose_scope: compose_scope)} ps --format json")
-        return [] unless ok
-
-        containers = parse_compose_json_stream(out)
-        return [] if containers.empty?
-
-        actual = containers
-          .flat_map { |container| Array(container["Publishers"]) }
-          .filter_map { |publisher| publisher["PublishedPort"].to_i.nonzero? if publisher.is_a?(Hash) }
-          .uniq
-        expected - actual
-      end
-
-      def stale_bindings_message(compose_scope:, expected:, missing:)
-        <<~MESSAGE
-          Project #{compose_scope} came up but host port(s) #{missing.join(", ")} are still not
-          published (expected #{expected.join(", ")}) even after --force-recreate.
-
-          This is the signature of moby/moby#51758: a container whose first start failed on a
-          port conflict loses its network config, and every later start attaches no networking
-          at all. Container-local healthchecks still pass, so compose reports the stack healthy
-          while nothing is reachable from the host.
-
-          Clear the project and retry:
-            docker compose -p #{compose_scope} down
-
-          Skip this check with OPTK_TEST_DOCKER_SKIP_PORT_CHECKS=1.
-        MESSAGE
       end
 
       def mark_compose_started!(compose_scope)
