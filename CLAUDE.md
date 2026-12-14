@@ -17,7 +17,7 @@ bundle exec rake test:testkit:init       # scaffold files in a consumer repo (ru
 bundle exec rake test:testkit:config     # dump resolved ComponentConfig
 bundle exec rake test:docker:up:all      # start all backends + dependency services
 bundle exec rake "test:docker:down[all]"
-bundle exec rake test:docker:fs          # host-Ruby tests against 4store backend
+bundle exec rake test:docker:fs          # 4store backend: host Ruby, or container if OPTK_TEST_DOCKER_MODE=container
 bundle exec rake test:docker:fs:container        # tests inside linux container
 bundle exec rake test:docker:fs:container:dev    # faster dev loop (mounted source, cached bundle)
 bundle exec rake test:docker:all:container       # all backends in parallel (forks children)
@@ -66,6 +66,10 @@ Profile selection mirrors this: `selected_profiles(key, container:)` returns `[b
 `compose_scope_name(key:, container:)` returns something like `goo-fs-container`, used as `docker compose -p <scope>`. This is what allows `test:docker:all:container` to fork one child process per backend and have them run in parallel without container/network name collisions. Any new task that brings up containers must derive its scope the same way, or concurrent runs will clobber each other.
 
 `compose_base` also exports `OPTK_TESTKIT_ROOT` so compose files can mount gem-packaged fixtures (e.g. `docker/fixtures/backends/virtuoso_initdb_d`) using an absolute path resolved at the gem's install location, not the consumer's CWD.
+
+### Run mode
+
+The bare `test:docker:<backend>` task goes through `DockerTasks#run_backend`, which runs host Ruby unless `OPTK_TEST_DOCKER_MODE=container`, in which case it runs the `:container` path. Default stays `host` so nothing changes for anyone who doesn't set it; CI and the integration runners call `:container` tasks explicitly and don't depend on it.
 
 ### Dev-mode flags
 
