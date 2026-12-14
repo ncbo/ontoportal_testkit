@@ -227,6 +227,10 @@ module Ontoportal
       end
 
       def compose_base(files, compose_scope:)
+        # base.yml passes TESTKIT_BASE_IMAGE through only when it is set; an
+        # empty value would reach `FROM` as a blank image name, so treat it as
+        # unset and let the component Dockerfile default apply.
+        ENV.delete("TESTKIT_BASE_IMAGE") if ENV["TESTKIT_BASE_IMAGE"]&.strip&.empty?
         component_dir = Shellwords.escape(Dir.pwd)
         testkit_root = Shellwords.escape(TESTKIT_ROOT)
         dockerfile = Shellwords.escape(component_config.dockerfile)

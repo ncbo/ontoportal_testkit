@@ -4,10 +4,13 @@ services:
     build:
       context: .
       dockerfile: ${OPTK_DOCKERFILE:-Dockerfile}
+      # Empty builds the Dockerfile's last stage, as plain `docker build` does.
       target: ${OPTK_DOCKER_TARGET:-}
-      # No defaults: each is passed only when set, so the component
-      # Dockerfile's ARG defaults apply otherwise. The testkit sets
-      # OPTK_RUBY_VERSION from the component's .ruby-version.
+      # Bare names: each is passed through only when set in the environment.
+      # Otherwise the component Dockerfile's own ARG defaults apply (its
+      # RUBY_VERSION / DISTRO pick the base image), so each component controls
+      # its Ruby version. The testkit sets OPTK_RUBY_VERSION from the
+      # component's .ruby-version.
       args:
         - TESTKIT_BASE_IMAGE
         - OPTK_RUBY_VERSION

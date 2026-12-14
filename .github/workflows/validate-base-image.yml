@@ -28,7 +28,8 @@ jobs:
           context: .
           file: docker/base/Dockerfile
           build-args: |
-            RUBY_VERSION=3.4.13
+            RUBY_VERSION=3.4
             DISTRO=bookworm
+            JAVA_PACKAGE=openjdk-17-jre-headless
           push: false
           platforms: linux/amd64,linux/arm64/v8

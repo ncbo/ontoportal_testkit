@@ -27,7 +27,7 @@ bundle exec rake "test:docker:shell[fs]"         # interactive shell in the test
 Docker base-image build (arch + tag args are positional):
 
 ```bash
-bundle exec rake "test:testkit:docker:build_base[3.4.13,bookworm,ontoportal/testkit-base:ruby3.4.13-bookworm,true]"
+bundle exec rake "test:testkit:docker:build_base[3.4,bookworm,ontoportal/testkit-base:ruby3.4-bookworm,true]"
 ```
 
 Maintainer integration smoke (this repo only — not shipped to consumers):
@@ -52,7 +52,7 @@ Rake does not auto-discover task files inside a gem's `rakelib/`, so `tasks.rb` 
 
 `rakelib/docker_based_test.rake` composes each invocation from four directories under `docker/compose/`:
 
-- `base.yml` — always included; defines `test-container`, `redis-ut`, `solr-ut`, and all backend services gated by compose profiles (`fs`, `ag`, `vo`, `gd`, `container`).
+- `base.yml` — always included; defines `test-container`, `redis-ut`, `solr-ut`, and all backend services gated by compose profiles (`fs`, `ag`, `vo`, `gd`, `container`). `test-container` lists `TESTKIT_BASE_IMAGE` as a bare build arg on purpose: it is only passed when set in the environment, so the consumer Dockerfile's `RUBY_VERSION`/`DISTRO` defaults choose the base image. Don't give it a fallback value — that would override every component's Ruby version. `compose_base` unsets it when empty, since an empty value would reach `FROM` as a blank image name.
 - `backends/<key>.yml` — only added in `:container` mode; wires backend hostname/port env into `test-container`.
 - `services/<name>.yml` — one per entry in `dependency_services` (e.g. `mgrep.yml`). Independent of backend choice.
 - `runtime/no-ports.yml` + `runtime/no-ports-<service>.yml` — only in `:container` mode; strips host port bindings so parallel backend runs don't collide.
@@ -83,7 +83,7 @@ Each of these can be set individually when you want partial dev behavior.
 
 ### Init scaffolding
 
-`test:testkit:init` renders four files into a consumer repo from `templates/init/`: the component config, a thin `Dockerfile` that `FROM`s `ontoportal/testkit-base`, the `rakelib/ontoportal_testkit.rake` loader, and a GitHub Actions workflow. `required_scaffold_paths` (config + the `dockerfile` it names, default `Dockerfile`) are preflight-checked before any `test:docker:*` task runs; missing files abort with a pointer to `init`.
+`test:testkit:init` renders four files into a consumer repo from `templates/init/`: the component config, a thin Dockerfile that `FROM`s `ontoportal/testkit-base` (rendered from `Dockerfile.erb` at the config's `dockerfile` path, default `Dockerfile`; `InitTasks#base_image_line` takes the Ruby line from `.ruby-version` and the distro from `LEGACY_DISTROS`, so add an entry there if another Ruby line is published on a non-default distro), the `rakelib/ontoportal_testkit.rake` loader, and a GitHub Actions workflow. `required_scaffold_paths` (config + the `dockerfile` it names) are preflight-checked before any `test:docker:*` task runs; missing files abort with a pointer to `init`.
 
 Running `init` without `[force]` prints a diff against existing files and prompts interactively before overwriting. Integration smoke runs pass `[force]` to avoid the prompt.
 

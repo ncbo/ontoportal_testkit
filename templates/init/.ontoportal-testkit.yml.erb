@@ -3,6 +3,9 @@ app_service: <%= app_service %>
 <% unless dockerfile == Ontoportal::Testkit::ComponentConfig::DEFAULT_DOCKERFILE -%>
 dockerfile: <%= dockerfile %>
 <% end -%>
+<% unless target.empty? -%>
+target: <%= target %>
+<% end -%>
 backends:
   - fs
   - ag
