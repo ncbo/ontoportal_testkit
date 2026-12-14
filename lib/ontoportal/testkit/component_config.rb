@@ -1,4 +1,5 @@
 require "yaml"
+require_relative "base_image"
 
 module Ontoportal
   module Testkit
@@ -32,6 +33,15 @@ module Ontoportal
 
       def target
         string_setting("target") || DEFAULT_TARGET
+      end
+
+      # The image the test Dockerfile builds FROM (passed as TESTKIT_BASE_IMAGE):
+      # `base_image:` when set, else the testkit base image for the component's
+      # exact .ruby-version (BaseImage::DEFAULT_RUBY_VERSION without one). nil,
+      # for a version no official ruby image has, leaves the Dockerfile's own
+      # default in charge.
+      def base_image
+        string_setting("base_image") || BaseImage.tag_for(ruby_version || BaseImage::DEFAULT_RUBY_VERSION)
       end
 
       def backends

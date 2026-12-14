@@ -94,6 +94,7 @@ module Ontoportal
 
       def run_container_backend(key)
         ensure_testkit_initialized!
+        ensure_base_image!
         with_backend_compose(key, container: true) { run_container_tests(key) }
       end
 
@@ -102,12 +103,17 @@ module Ontoportal
       end
 
       def run_all_container_parallel(dev: false)
+        # Once here, so the backend children find the image instead of each
+        # pulling or building it at the same time.
+        ensure_testkit_initialized!
+        ensure_base_image!
         suffix = dev ? "container:dev" : "container"
         run_backends_in_parallel(task_suffix: suffix)
       end
 
       def open_shell(backend: nil)
         ensure_testkit_initialized!
+        ensure_base_image!
         key = (backend || default_backend).to_sym
         cfg!(key)
         files = compose_files_for(key, container: true)
@@ -236,12 +242,51 @@ module Ontoportal
         dockerfile = Shellwords.escape(component_config.dockerfile)
         target = Shellwords.escape(component_config.target)
 
-        # .ruby-version becomes the OPTK_RUBY_VERSION build arg (see base.yml).
-        # Unset without the file, so the Dockerfile's own default applies.
+        # Build args (see base.yml), each left unset when there is nothing to
+        # pass, so the Dockerfile's own default applies: the base image picked
+        # from .ruby-version, and .ruby-version itself as OPTK_RUBY_VERSION for
+        # Dockerfiles that read it.
+        image = base_image
         ruby_version = component_config.ruby_version
-        ruby_env = ruby_version ? " OPTK_RUBY_VERSION=#{Shellwords.escape(ruby_version)}" : ""
+        build_env = [
+          ("TESTKIT_BASE_IMAGE=#{Shellwords.escape(image)}" if image),
+          ("OPTK_RUBY_VERSION=#{Shellwords.escape(ruby_version)}" if ruby_version)
+        ].compact.map { |pair| " #{pair}" }.join
 
-        "OPTK_TESTKIT_ROOT=#{testkit_root} OPTK_DOCKERFILE=#{dockerfile} OPTK_DOCKER_TARGET=#{target}#{ruby_env} docker compose --project-directory #{component_dir} -p #{compose_scope} #{compose_files(files)}"
+        "OPTK_TESTKIT_ROOT=#{testkit_root} OPTK_DOCKERFILE=#{dockerfile} OPTK_DOCKER_TARGET=#{target}#{build_env} docker compose --project-directory #{component_dir} -p #{compose_scope} #{compose_files(files)}"
+      end
+
+      # TESTKIT_BASE_IMAGE from the environment when set, else the config's
+      # choice (`base_image:`, or the tag for the exact .ruby-version).
+      def base_image
+        env = ENV["TESTKIT_BASE_IMAGE"].to_s.strip
+        env.empty? ? component_config.base_image : env
+      end
+
+      # Make the testkit base image available before compose builds FROM it:
+      # use a local copy, else pull it, else build it from the gem's
+      # docker/base/Dockerfile. Publishing to Docker Hub only saves that build.
+      # Images that aren't ours are left to docker.
+      def ensure_base_image!
+        image = base_image
+        spec = Ontoportal::Testkit::BaseImage.parse(image)
+        return unless spec
+        return if system("docker", "image", "inspect", image, out: File::NULL, err: File::NULL)
+
+        puts "Base image #{image} is not local; pulling it"
+        return if system("docker", "pull", image)
+
+        puts "Could not pull #{image} (not published, or Docker Hub unreachable); building it locally"
+        cmd = Ontoportal::Testkit::BaseImage.build_command(
+          ruby_version: spec[:ruby_version], distro: spec[:distro], tag: image, java_package: ENV["JAVA_PACKAGE"]
+        )
+        puts "Running: #{cmd}"
+        return if system(cmd)
+
+        abort_with(
+          "Could not build #{image}. Check that Docker Hub is reachable and ruby:#{spec[:ruby_version]}-#{spec[:distro]} exists there, " \
+          "or set `base_image:` in #{Ontoportal::Testkit::ComponentConfig::DEFAULT_PATH} (or TESTKIT_BASE_IMAGE)."
+        )
       end
 
       def required_scaffold_paths
@@ -253,12 +298,54 @@ module Ontoportal
 
       def ensure_testkit_initialized!
         missing = required_scaffold_paths.reject { |path| File.exist?(path) }
-        return if missing.empty?
+        unless missing.empty?
+          abort_with(
+            "Missing testkit scaffold file(s): #{missing.join(", ")}. " \
+            "Run `bundle exec rake test:testkit:init` in this component first."
+          )
+        end
 
-        abort_with(
-          "Missing testkit scaffold file(s): #{missing.join(", ")}. " \
-          "Run `bundle exec rake test:testkit:init` in this component first."
-        )
+        warn_ruby_drift
+      end
+
+      # .ruby-version is the one place a component's Ruby is set; flag the
+      # places that would quietly use another one. Warnings only, once per run.
+      # The flag is an env var so parallel backend children, which inherit it,
+      # don't repeat the parent's warnings.
+      def warn_ruby_drift
+        return if ENV["OPTK_RUBY_DRIFT_CHECKED"] == "1"
+
+        ENV["OPTK_RUBY_DRIFT_CHECKED"] = "1"
+        ruby_drift_warnings.each { |message| warn("WARNING: #{message}") }
+      end
+
+      def ruby_drift_warnings
+        version = component_config.ruby_version
+        return [] unless version
+
+        warnings = []
+        unless component_config.base_image
+          warnings << ".ruby-version #{version} doesn't name an official ruby image, so the test image keeps " \
+            "its Dockerfile's default base; set `base_image:` in #{Ontoportal::Testkit::ComponentConfig::DEFAULT_PATH}"
+        end
+
+        dockerfile = component_config.dockerfile
+        if File.file?(dockerfile) && !File.read(dockerfile).match?(/^\s*ARG\s+TESTKIT_BASE_IMAGE\b/)
+          warnings << "#{dockerfile} doesn't declare `ARG TESTKIT_BASE_IMAGE`, so the container's Ruby comes " \
+            "from its own FROM, not .ruby-version (#{version})"
+        end
+
+        Dir.glob(".github/workflows/*.{yml,yaml}").sort.each do |workflow|
+          File.foreach(workflow).with_index(1) do |line, number|
+            value = line[/^\s*ruby-version:\s*["']?([^"'\s#]+)/, 1]
+            # Skip expressions and matrix lists; only a literal version is a second pin.
+            next if value.nil? || value == ".ruby-version" || value.include?("${{") || value.start_with?("[", "{") || value == version
+
+            warnings << "#{workflow}:#{number} sets ruby-version #{value}, but .ruby-version is #{version} " \
+              "(use `ruby-version: .ruby-version`)"
+          end
+        end
+        warnings
       end
 
       def backend_override_for(key)

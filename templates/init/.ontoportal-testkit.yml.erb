@@ -6,6 +6,9 @@ dockerfile: <%= dockerfile %>
 <% unless target.empty? -%>
 target: <%= target %>
 <% end -%>
+<% unless base_image.empty? -%>
+base_image: <%= base_image %>
+<% end -%>
 backends:
   - fs
   - ag

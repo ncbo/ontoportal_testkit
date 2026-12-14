@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       ruby_version:
-        description: "Ruby version for the base image"
+        description: "Exact Ruby version for the base image (an official ruby:<version>-<distro> tag, e.g. 3.4.13)"
         required: true
-        default: "3.4"
+        default: "3.4.13"
       distro:
         description: "Debian distro suffix"
         required: true
@@ -18,6 +18,10 @@ on:
         description: "Debian JRE package; must exist in the chosen distro (bookworm: openjdk-17-jre-headless)"
         required: true
         default: "openjdk-17-jre-headless"
+      tag_latest:
+        description: "Also tag this build as latest (the plain `docker build` default in scaffolded Dockerfiles)"
+        required: true
+        default: "true"
       push_image:
         description: "Push to Docker Hub (false builds only)"
         required: true
@@ -30,9 +34,10 @@ jobs:
       contents: read
     env:
       IMAGE_NAME: ontoportal/testkit-base
-      RUBY_VERSION: ${{ github.event.inputs.ruby_version || '3.4' }}
+      RUBY_VERSION: ${{ github.event.inputs.ruby_version || '3.4.13' }}
       DISTRO: ${{ github.event.inputs.distro || 'bookworm' }}
       JAVA_PACKAGE: ${{ github.event.inputs.java_package || 'openjdk-17-jre-headless' }}
+      TAG_LATEST: ${{ github.event_name == 'release' || github.event.inputs.tag_latest == 'true' }}
       SHOULD_PUSH: ${{ github.event_name == 'release' || github.event.inputs.push_image == 'true' }}
     steps:
       - name: Checkout
@@ -61,7 +66,7 @@ jobs:
             type=raw,value=${{ github.ref_name }}-ruby${{ env.RUBY_VERSION }}-${{ env.DISTRO }},enable=${{ github.event_name == 'release' }}
             type=raw,value=ruby${{ env.RUBY_VERSION }}-${{ env.DISTRO }}
             type=raw,value=sha-${{ github.sha }}
-            type=raw,value=latest,enable=${{ env.RUBY_VERSION == '3.4' && env.DISTRO == 'bookworm' }}
+            type=raw,value=latest,enable=${{ env.TAG_LATEST == 'true' }}
 
       - name: Build and push base image
         uses: docker/build-push-action@v7

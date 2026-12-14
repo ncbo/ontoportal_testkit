@@ -11,13 +11,6 @@ module Ontoportal
     class InitTasks
       FORCE_VALUES = %w[1 true yes force].freeze
 
-      # Base image line used when the component has no `.ruby-version`.
-      DEFAULT_RUBY_VERSION = "3.4"
-      DEFAULT_DISTRO = "bookworm"
-      # Ruby lines published on a distro other than DEFAULT_DISTRO
-      # (ontoportal/testkit-base:ruby<version>-<distro>).
-      LEGACY_DISTROS = {"3.2" => "bullseye"}.freeze
-
       def run(force_arg: nil)
         force = FORCE_VALUES.include?(force_arg.to_s.strip.downcase)
         targets = scaffold_targets
@@ -73,6 +66,7 @@ module Ontoportal
         env_dockerfile = ENV["DOCKERFILE"].to_s.strip
         dockerfile = env_dockerfile.empty? ? existing_config.dockerfile : env_dockerfile
         target = existing_config.target
+        base_image = existing_config.raw["base_image"].to_s.strip
 
         targets = [
           {
@@ -83,12 +77,13 @@ module Ontoportal
               app_service: app_service,
               dockerfile: dockerfile,
               target: target,
+              base_image: base_image,
               dependency_services: dependency_services
             )
           },
           {
             path: dockerfile,
-            content: render_template(template_path("Dockerfile.erb"), **base_image_line)
+            content: read_template(template_path("Dockerfile"))
           },
           {
             path: File.join("rakelib", "ontoportal_testkit.rake"),
@@ -108,21 +103,13 @@ module Ontoportal
       end
 
       # The component's current config, so re-running init keeps its
-      # `dockerfile:` and `target:`. A config that no longer parses is ignored
+      # `dockerfile:`, `target:` and `base_image:`. A config that no longer parses is ignored
       # (and overwritten), so `init[force]` can repair it.
       def existing_config
         @existing_config ||= Ontoportal::Testkit::ComponentConfig.new
       rescue ArgumentError => e
         warn("Ignoring #{Ontoportal::Testkit::ComponentConfig::DEFAULT_PATH}: #{e.message}")
         @existing_config = Ontoportal::Testkit::ComponentConfig.new(nil)
-      end
-
-      # Match the scaffolded Dockerfile to the component's `.ruby-version`
-      # (major.minor), so container runs use the same Ruby line as host runs.
-      def base_image_line
-        full = existing_config.ruby_version.to_s
-        ruby_version = full[/\A(\d+\.\d+)/, 1] || DEFAULT_RUBY_VERSION
-        {ruby_version: ruby_version, distro: LEGACY_DISTROS.fetch(ruby_version, DEFAULT_DISTRO)}
       end
 
       def template_path(*parts)

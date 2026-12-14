@@ -31,7 +31,7 @@ This creates `.ontoportal-testkit.yml`, `Dockerfile`, `rakelib/ontoportal_testki
 If `./Dockerfile` already builds something else (e.g. a production image), set `dockerfile:` in `.ontoportal-testkit.yml` (or `DOCKERFILE=` at init) to use another path for the test image.
 If the test image is a stage of a multi-stage Dockerfile, name it with `target:`; without it the last stage is built.
 With `target:` set, that Dockerfile is the component's own, so `init` keeps it rather than writing the template there.
-Re-running `init` keeps the configured `dockerfile:` and `target:`.
+Re-running `init` keeps the configured `dockerfile:`, `target:` and `base_image:`.
 If you do not want the `rakelib` loader file, you can instead add this in component `Rakefile`:
 
 ```ruby
@@ -56,46 +56,58 @@ Component-specific dependency services (for example `mgrep`) are configured inde
 
 ## Base Image
 
-Use `ontoportal_testkit` as the shared Docker dependency base and keep each component Dockerfile thin.
+Container runs build the component's test image `FROM ontoportal/testkit-base:ruby<version>-bookworm`, with
+`<version>` taken from the component's `.ruby-version` (e.g. `3.4.13`). `.ruby-version` is the only place a
+component sets its Ruby: a bump there changes the container's Ruby on the next `test:docker:*:container` run,
+with no re-init and no image to publish first.
 
-Build the shared base image:
+Before a container run the testkit makes sure that image exists: it uses a local copy, else pulls it from
+Docker Hub, else builds it for this machine from the gem's `docker/base/Dockerfile` (a few minutes, once per
+machine and Ruby version). Docker Hub is only a cache, so publishing a version saves that first build, which
+matters most in CI where runners start empty.
+
+The testkit doesn't refresh an image it finds locally. After a testkit release changes `docker/base/Dockerfile`,
+or a tag is republished, remove the local copy (`docker image rm ontoportal/testkit-base:ruby3.4.13-bookworm`) or
+rebuild it with `build_base` below.
+
+To use another image, set `base_image:` in `.ontoportal-testkit.yml` or export `TESTKIT_BASE_IMAGE`; the
+environment wins. The testkit only pulls or builds its own `ontoportal/testkit-base` tags; other images are
+left to Docker.
+
+Without a `.ruby-version` the testkit uses Ruby 3.4.13 (`BaseImage::DEFAULT_RUBY_VERSION`).
+
+Build a base image yourself (defaults to `.ruby-version` and bookworm; loads it into the local Docker):
 
 ```bash
 bundle exec rake test:testkit:docker:build_base
+bundle exec rake "test:testkit:docker:build_base[3.4.13]"
 ```
 
-This builds both `linux/amd64` and `linux/arm64/v8` images as a local OCI archive (`tmp/*.oci.tar`).
-To push a multi-arch manifest to Docker Hub, pass `push=true`:
+To push a multi-arch (`linux/amd64`, `linux/arm64/v8`) manifest to Docker Hub, pass `push=true`:
 
 ```bash
-bundle exec rake "test:testkit:docker:build_base[3.4,bookworm,ontoportal/testkit-base:ruby3.4-bookworm,true]"
-```
-
-You can override version/tag:
-
-```bash
-bundle exec rake "test:testkit:docker:build_base[3.4,bookworm,ontoportal/testkit-base:ruby3.4-bookworm]"
+bundle exec rake "test:testkit:docker:build_base[3.4.13,bookworm,ontoportal/testkit-base:ruby3.4.13-bookworm,true]"
 ```
 
 The JRE comes from Debian, which ships one Java LTS per release (bookworm: 17, trixie: 21). When building
 for another distro, set `JAVA_PACKAGE` to a JRE package that exists there, e.g.
 `JAVA_PACKAGE=openjdk-21-jre-headless` for trixie.
 
-Available base images:
+Published base images:
 
 | Tag | Ruby | Debian | Java | Status |
 |---|---|---|---|---|
-| `ruby3.4-bookworm` (also `latest`) | 3.4 | bookworm | OpenJDK 17 | default |
-| `ruby3.2-bullseye` | 3.2 | bullseye | OpenJDK 11 | frozen: still pullable, but no longer rebuildable since bullseye's security repository moved off `deb.debian.org` |
+| `ruby3.4-bookworm` | 3.4.13 | bookworm | OpenJDK 17 | legacy major.minor tag; no longer used by the testkit |
+| `ruby3.2-bullseye` | 3.2.9 | bullseye | OpenJDK 11 | frozen: still pullable, but no longer rebuildable since bullseye's security repository moved off `deb.debian.org` |
 
 GitHub Actions workflow:
 
 - File: `.github/workflows/publish-base-image.yml`
 - Publishes on GitHub Release (`published`) or manual dispatch
-- Supports manual dispatch with `ruby_version`, `distro`, `java_package`, `push_image`
+- Supports manual dispatch with `ruby_version` (exact, e.g. `3.4.13`), `distro`, `java_package`, `tag_latest`, `push_image`
 - Docker Hub repo: `ontoportal/testkit-base`
-- Release publishes immutable versioned tags like `v0.1.0-ruby3.4-bookworm`
-- Also updates moving aliases like `ruby3.4-bookworm` (and `latest` for the default line)
+- Tags `ruby<version>-<distro>` (e.g. `ruby3.4.13-bookworm`); a release also tags `<release>-ruby<version>-<distro>`
+- `latest` (the plain `docker build` default in scaffolded Dockerfiles) moves on releases and on dispatches with `tag_latest=true`
 
 Validation workflow:
 
@@ -107,15 +119,11 @@ Required repository secrets:
 - `DOCKERHUB_USERNAME`
 - `DOCKERHUB_TOKEN`
 
-Consumer component `Dockerfile` pattern. The component's `RUBY_VERSION` / `DISTRO` defaults choose the
-base image; keep `RUBY_VERSION` in line with the component's `.ruby-version` (`test:testkit:init` fills
-both in from `.ruby-version`, using bullseye for 3.2 and bookworm otherwise). Setting a non-empty
-`TESTKIT_BASE_IMAGE` in the environment overrides it for `test:docker:*:container` runs.
+Consumer component `Dockerfile` pattern. It must take its base from the `TESTKIT_BASE_IMAGE` build arg; the
+default only applies to a plain `docker build`:
 
 ```dockerfile
-ARG RUBY_VERSION=3.4
-ARG DISTRO=bookworm
-ARG TESTKIT_BASE_IMAGE=ontoportal/testkit-base:ruby${RUBY_VERSION}-${DISTRO}
+ARG TESTKIT_BASE_IMAGE=ontoportal/testkit-base:latest
 FROM ${TESTKIT_BASE_IMAGE}
 
 WORKDIR /app
@@ -125,10 +133,13 @@ COPY . ./
 CMD ["bundle", "exec", "rake"]
 ```
 
-The testkit also passes the component's full `.ruby-version` (e.g. `3.4.7`) as the `OPTK_RUBY_VERSION` build arg.
-A Dockerfile may declare `ARG OPTK_RUBY_VERSION` and use it in place of `RUBY_VERSION`, but only when a base
-image is published under that exact version: the default tags are `ruby<major>.<minor>-<distro>`, so the
-scaffolded Dockerfile keeps the major.minor `RUBY_VERSION` that init derives from `.ruby-version`.
+Dockerfiles scaffolded by earlier versions (`ARG RUBY_VERSION=3.4` and a `TESTKIT_BASE_IMAGE` built from it)
+keep working: the testkit passes `TESTKIT_BASE_IMAGE`, so their `RUBY_VERSION` default is no longer used.
+The testkit also passes the full `.ruby-version` as the `OPTK_RUBY_VERSION` build arg for Dockerfiles that read it.
+
+Docker tasks warn (without failing) when something would use a Ruby other than `.ruby-version`: a test
+Dockerfile without `ARG TESTKIT_BASE_IMAGE`, or a workflow under `.github/workflows/` that sets its own
+`ruby-version:` instead of `ruby-version: .ruby-version`.
 
 ## Local Development
 
