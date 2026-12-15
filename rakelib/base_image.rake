@@ -5,7 +5,7 @@ namespace :test do
   namespace :testkit do
     namespace :docker do
       desc "Build the testkit base image (args: ruby_version,distro,tag,push; ruby_version defaults to .ruby-version; " \
-           "without push=true it builds for this machine and loads it locally; env JAVA_PACKAGE overrides the JRE package)"
+           "without push=true it builds for this machine and loads it locally; env OPTK_JAVA_PACKAGE overrides the JRE package)"
       task :build_base, [:ruby_version, :distro, :tag, :push] do |_t, args|
         base_image = Ontoportal::Testkit::BaseImage
         # .ruby-version before ENV: chruby and the ruby images set RUBY_VERSION to
@@ -25,7 +25,7 @@ namespace :test do
           # Docker Hub gets both architectures; a local build only needs this one.
           platforms: (push ? "linux/amd64,linux/arm64/v8" : nil),
           push: push,
-          java_package: ENV["JAVA_PACKAGE"]
+          java_package: ENV["OPTK_JAVA_PACKAGE"]
         )
 
         puts "Building base image: #{tag} (#{push ? "multi-arch, pushing" : "this machine, loading locally"})"
