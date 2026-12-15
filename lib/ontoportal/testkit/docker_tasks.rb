@@ -388,8 +388,8 @@ module Ontoportal
       # docker-container and the others pull FROM images from the registry.
       # nil when it can't be determined.
       def buildx_driver
-        output, status = Open3.capture2e("docker", "buildx", "inspect")
-        status.success? ? output[/^Driver:\s*(\S+)/, 1] : nil
+        output, ok = capture("docker buildx inspect")
+        ok ? output[/^Driver:\s*(\S+)/, 1] : nil
       rescue SystemCallError
         nil
       end
@@ -702,8 +702,8 @@ module Ontoportal
         end
 
         lines << ""
-        lines << "Container-mode tasks publish no host ports and are unaffected:"
-        lines << "  bundle exec rake test:docker:#{default_backend}:container"
+        lines << "Container-mode tasks publish no host ports and are unaffected: run the task's"
+        lines << "`:container` variant, or set OPTK_RUN_MODE=container for the bare test tasks."
         lines << ""
         lines << "Override with OPTK_TEST_DOCKER_SKIP_PORT_CHECKS=1 (compose up will then fail on bind)."
         lines.join("\n")

@@ -61,7 +61,7 @@ This gem has no unit test suite. Behavior is validated two ways: the integration
 
 ### Task loading boundary (important)
 
-`lib/ontoportal/testkit/tasks.rb` defines `COMPONENT_TASK_FILES` — an explicit allowlist of `.rake` files loaded when a consumer does `require "ontoportal/testkit/tasks"`. Only `base_image.rake`, `config.rake`, `docker_based_test.rake`, `init.rake` cross that boundary. `integration_smoke.rake` is intentionally excluded and only loads in this repo via its own `rakelib/`. When adding a new task file, decide which side it belongs on and update `COMPONENT_TASK_FILES` if it's component-facing.
+`lib/ontoportal/testkit/tasks.rb` defines `COMPONENT_TASK_FILES` — an explicit allowlist of `.rake` files loaded when a consumer does `require "ontoportal/testkit/tasks"`. Only `base_image.rake`, `config.rake`, `docker_based_test.rake`, `init.rake`, `ontology_debug.rake` cross that boundary. `integration_smoke.rake` is intentionally excluded and only loads in this repo via its own `rakelib/`. When adding a new task file, decide which side it belongs on and update `COMPONENT_TASK_FILES` if it's component-facing.
 
 Prefer adding maintainer-only tasks to the existing `integration_smoke.rake` over creating a new `.rake` file — that keeps them off the allowlist by construction with no new decision to make (this is why `compose_ports` lives there). Note the corollary: `run_testkit_task_or_abort!` (`integration_shell.rb`, used by `integration_tasks.rb`) drives tasks inside a consumer via `require "ontoportal/testkit/tasks"`, so it can only invoke *allowlisted* tasks. A maintainer-only task has to run in this repo's own rake process.
 
