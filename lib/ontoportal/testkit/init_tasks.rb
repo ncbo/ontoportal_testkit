@@ -6,7 +6,7 @@ require_relative "component_config"
 module Ontoportal
   module Testkit
     # Scaffolds testkit files (component config, Dockerfile, rake loader, CI
-    # workflow) into a consumer repo. Helpers live here so they do not leak
+    # workflow, Dependabot config) into a consumer repo. Helpers live here so they do not leak
     # onto the Object namespace in consumer processes.
     class InitTasks
       FORCE_VALUES = %w[1 true yes force].freeze
@@ -16,7 +16,15 @@ module Ontoportal
 
       def run(force_arg: nil)
         force = FORCE_VALUES.include?(force_arg.to_s.strip.downcase)
-        targets = scaffold_targets
+        # A create_only file belongs to the repo once it exists (under its path
+        # or any of its `also_as` names), so init never diffs or overwrites it,
+        # not even with force.
+        kept = []
+        targets = scaffold_targets.reject do |t|
+          existing = t[:create_only] && [t[:path], *t[:also_as]].find { |path| File.exist?(path) }
+          kept << existing if existing
+          existing
+        end
 
         print_all_content_diffs(targets) unless force
 
@@ -47,6 +55,7 @@ module Ontoportal
         puts "Written: #{written.join(", ")}" unless written.empty?
         puts "Unchanged: #{unchanged.join(", ")}" unless unchanged.empty?
         puts "Skipped (already exists): #{skipped.join(", ")}" unless skipped.empty?
+        puts "Kept (created only when missing, never overwritten): #{kept.join(", ")}" unless kept.empty?
 
         unless force
           puts "Use force overwrite (zsh-safe):"
@@ -103,6 +112,13 @@ module Ontoportal
           {
             path: File.join(".github", "workflows", "testkit-unit-tests.yml"),
             content: read_template(template_path(".github", "workflows", "testkit-unit-tests.yml"))
+          },
+          {
+            # Repo-wide: it may also hold other ecosystems or a target-branch.
+            path: File.join(".github", "dependabot.yml"),
+            content: read_template(template_path(".github", "dependabot.yml")),
+            create_only: true,
+            also_as: [File.join(".github", "dependabot.yaml")]
           }
         ]
 
