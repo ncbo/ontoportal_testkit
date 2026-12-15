@@ -7,10 +7,11 @@ services:
       # Empty builds the Dockerfile's last stage, as plain `docker build` does.
       target: ${OPTK_DOCKER_TARGET:-}
       # Bare names: each is passed through only when set in the environment.
-      # Otherwise the component Dockerfile's own ARG defaults apply (its
-      # RUBY_VERSION / DISTRO pick the base image), so each component controls
-      # its Ruby version. The testkit sets OPTK_RUBY_VERSION from the
-      # component's .ruby-version.
+      # compose_base sets TESTKIT_BASE_IMAGE to the image picked from
+      # .ruby-version (or `base_image:` / an exported TESTKIT_BASE_IMAGE), and
+      # OPTK_RUBY_VERSION to .ruby-version itself. When either is unset (e.g. a
+      # .ruby-version no official ruby image has), the component Dockerfile's
+      # own ARG default applies.
       args:
         - TESTKIT_BASE_IMAGE
         - OPTK_RUBY_VERSION

@@ -10,6 +10,9 @@ module Ontoportal
     # onto the Object namespace in consumer processes.
     class InitTasks
       FORCE_VALUES = %w[1 true yes force].freeze
+      # Written by a first init; later runs keep what the config says.
+      DEFAULT_BACKENDS = %w[fs ag vo gd].freeze
+      DEFAULT_DEPENDENCY_SERVICES = %w[mgrep].freeze
 
       def run(force_arg: nil)
         force = FORCE_VALUES.include?(force_arg.to_s.strip.downcase)
@@ -54,19 +57,26 @@ module Ontoportal
       private
 
       def scaffold_targets
-        component_name = (ENV["COMPONENT_NAME"] || File.basename(Dir.pwd)).to_s.strip
-        app_service = (ENV["APP_SERVICE"] || "test-container").to_s.strip
-        dependency_services = ENV.fetch("DEPENDENCY_SERVICES", "mgrep")
-          .split(",")
-          .map(&:strip)
-          .reject(&:empty?)
+        # Each setting: the init env var, else the existing config, else the
+        # default, so re-running init doesn't reset a component's choices.
+        component_name = init_setting("COMPONENT_NAME", "component_name", File.basename(Dir.pwd))
+        app_service = init_setting("APP_SERVICE", "app_service", "test-container")
+        dependency_services =
+          if ENV.key?("DEPENDENCY_SERVICES")
+            ENV["DEPENDENCY_SERVICES"].split(",")
+          elsif existing_config.raw.key?("dependency_services")
+            existing_config.dependency_services
+          else
+            DEFAULT_DEPENDENCY_SERVICES
+          end
+        dependency_services = string_list(dependency_services)
+        backends = existing_config.raw.key?("backends") ? string_list(existing_config.backends) : DEFAULT_BACKENDS
 
         # Re-running init keeps writing to the configured path, so it never
         # overwrites a component's own ./Dockerfile
-        env_dockerfile = ENV["DOCKERFILE"].to_s.strip
-        dockerfile = env_dockerfile.empty? ? existing_config.dockerfile : env_dockerfile
+        dockerfile = init_setting("DOCKERFILE", "dockerfile", Ontoportal::Testkit::ComponentConfig::DEFAULT_DOCKERFILE)
         target = existing_config.target
-        base_image = existing_config.raw["base_image"].to_s.strip
+        base_image = existing_config.explicit_base_image.to_s
 
         targets = [
           {
@@ -78,6 +88,7 @@ module Ontoportal
               dockerfile: dockerfile,
               target: target,
               base_image: base_image,
+              backends: backends,
               dependency_services: dependency_services
             )
           },
@@ -102,9 +113,22 @@ module Ontoportal
         targets
       end
 
-      # The component's current config, so re-running init keeps its
-      # `dockerfile:`, `target:` and `base_image:`. A config that no longer parses is ignored
-      # (and overwritten), so `init[force]` can repair it.
+      # The init env var when set, else the existing config's value, else default.
+      def init_setting(env_name, key, default)
+        env = ENV[env_name].to_s.strip
+        return env unless env.empty?
+
+        existing = existing_config.raw[key].to_s.strip
+        existing.empty? ? default : existing
+      end
+
+      def string_list(values)
+        Array(values).map { |value| value.to_s.strip }.reject(&:empty?)
+      end
+
+      # The component's current config, so re-running init keeps its settings.
+      # A config that no longer parses is ignored (and overwritten), so
+      # `init[force]` can repair it.
       def existing_config
         @existing_config ||= Ontoportal::Testkit::ComponentConfig.new
       rescue ArgumentError => e

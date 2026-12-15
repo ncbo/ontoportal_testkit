@@ -31,7 +31,7 @@ This creates `.ontoportal-testkit.yml`, `Dockerfile`, `rakelib/ontoportal_testki
 If `./Dockerfile` already builds something else (e.g. a production image), set `dockerfile:` in `.ontoportal-testkit.yml` (or `DOCKERFILE=` at init) to use another path for the test image.
 If the test image is a stage of a multi-stage Dockerfile, name it with `target:`; without it the last stage is built.
 With `target:` set, that Dockerfile is the component's own, so `init` keeps it rather than writing the template there.
-Re-running `init` keeps the configured `dockerfile:`, `target:` and `base_image:`.
+Re-running `init` keeps the existing `component_name:`, `app_service:`, `dockerfile:`, `target:`, `base_image:`, `backends:` and `dependency_services:`; the init env vars (`COMPONENT_NAME`, `APP_SERVICE`, `DOCKERFILE`, `DEPENDENCY_SERVICES`) still override them.
 If you do not want the `rakelib` loader file, you can instead add this in component `Rakefile`:
 
 ```ruby
@@ -70,6 +70,15 @@ The testkit doesn't refresh an image it finds locally. After a testkit release c
 or a tag is republished, remove the local copy (`docker image rm ontoportal/testkit-base:ruby3.4.13-bookworm`) or
 rebuild it with `build_base` below.
 
+A locally built base image only reaches the test build through a buildx builder with the `docker` driver (the
+default). A `docker-container` builder (from `docker buildx create --use` or `docker/setup-buildx-action`) reads
+`FROM` images from Docker Hub, not from the local image store. If `docker buildx ls` marks one as active, switch back
+(`docker buildx use default`) or unset `BUILDX_BUILDER`; the testkit stops before building an image that builder
+couldn't use.
+
+The testkit only manages the base image when the test Dockerfile declares `ARG TESTKIT_BASE_IMAGE`. A Dockerfile
+with its own `FROM` (e.g. a component's multi-stage Dockerfile used with `target:`) is left alone.
+
 To use another image, set `base_image:` in `.ontoportal-testkit.yml` or export `TESTKIT_BASE_IMAGE`; the
 environment wins. The testkit only pulls or builds its own `ontoportal/testkit-base` tags; other images are
 left to Docker.
@@ -90,8 +99,8 @@ bundle exec rake "test:testkit:docker:build_base[3.4.13,bookworm,ontoportal/test
 ```
 
 The JRE comes from Debian, which ships one Java LTS per release (bookworm: 17, trixie: 21). When building
-for another distro, set `JAVA_PACKAGE` to a JRE package that exists there, e.g.
-`JAVA_PACKAGE=openjdk-21-jre-headless` for trixie.
+for another distro, set `OPTK_JAVA_PACKAGE` to a JRE package that exists there, e.g.
+`OPTK_JAVA_PACKAGE=openjdk-21-jre-headless` for trixie.
 
 Published base images:
 
@@ -178,6 +187,10 @@ Dev aliases enable `OPTK_TEST_DOCKER_CONTAINER_DEV_MODE=1`, which implies:
 - `OPTK_TEST_DOCKER_CONTAINER_BUNDLE_VOLUME=1` (named volume at `/usr/local/bundle`)
 
 You can also set these flags independently if you only want part of the behavior.
+
+Dev mode reuses the existing test image and its gem volume, so after a `.ruby-version` bump run one
+`test:docker:<backend>:container` (without `:dev`) to rebuild the image on the new Ruby, and remove the gem
+volume (`docker volume rm <component>-<backend>-container-bundle`) so gems are reinstalled for it.
 
 ## Integration Smoke Test Against a Real Component
 

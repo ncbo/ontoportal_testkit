@@ -9,11 +9,14 @@ target: <%= target %>
 <% unless base_image.empty? -%>
 base_image: <%= base_image %>
 <% end -%>
+<% if backends.empty? -%>
+backends: []
+<% else -%>
 backends:
-  - fs
-  - ag
-  - vo
-  - gd
+<% backends.each do |backend| -%>
+  - <%= backend %>
+<% end -%>
+<% end -%>
 <% if dependency_services.empty? -%>
 dependency_services: []
 <% else -%>
