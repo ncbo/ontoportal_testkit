@@ -160,6 +160,8 @@ bundle exec rake test:docker:all:container
 bundle exec rake "test:docker:down[all]"
 ```
 
+`test:docker:shell`, `shell:dev` and `up` use Virtuoso (`vo`) when you don't name a backend. Set `OPTK_TEST_DOCKER_BACKEND` to `ag`, `fs`, `vo` or `gd` to change that.
+
 ### Host Ruby or container
 
 Each backend task comes in two modes:

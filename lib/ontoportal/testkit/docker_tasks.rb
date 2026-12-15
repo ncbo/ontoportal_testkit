@@ -21,6 +21,9 @@ module Ontoportal
       # Values of OPTK_RUN_MODE, the same as the CI workflow's OPTK_CI_RUN_MODE;
       # the first is the default.
       RUN_MODES = %w[native container].freeze
+      # Backend for `shell`, `shell:dev` and `up` when none is given; override
+      # with OPTK_TEST_DOCKER_BACKEND. Not 4store: components are moving off it.
+      DEFAULT_BACKEND = :vo
 
       BACKENDS = {
         ag: {
@@ -82,7 +85,8 @@ module Ontoportal
       end
 
       def default_backend
-        (ENV["OPTK_TEST_DOCKER_BACKEND"] || "fs").to_sym
+        raw = ENV["OPTK_TEST_DOCKER_BACKEND"].to_s.strip.downcase
+        raw.empty? ? DEFAULT_BACKEND : raw.to_sym
       end
 
       def component_config
