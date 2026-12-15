@@ -9,9 +9,9 @@ namespace :test do
     runner = Ontoportal::Testkit::DockerTasks.new
 
     runner.backend_keys.each do |key|
-      desc "Run unit tests with #{runner.backend_label(key)} backend (docker deps, host Ruby)"
+      desc "Run unit tests with #{runner.backend_label(key)} backend (docker deps, host Ruby; OPTK_RUN_MODE=container runs it in a container)"
       task key do
-        runner.run_host_backend(key)
+        runner.run_backend(key)
       end
 
       desc "Run unit tests with #{runner.backend_label(key)} backend (docker deps, linux container)"
@@ -37,19 +37,19 @@ namespace :test do
       runner.run_all_container_parallel(dev: true)
     end
 
-    desc "Start a shell in the linux test container (default backend: fs)"
+    desc "Start a shell in the linux test container (default backend: #{runner.default_backend}, or OPTK_TEST_DOCKER_BACKEND)"
     task :shell, [:backend] do |_t, args|
       runner.open_shell(backend: args[:backend])
     end
 
-    desc "Start a shell in the linux test container in dev mode (default backend: fs)"
+    desc "Start a shell in the linux test container in dev mode (default backend: #{runner.default_backend}, or OPTK_TEST_DOCKER_BACKEND)"
     task "shell:dev", [:backend] do |_t, args|
       runner.open_shell_dev(backend: args[:backend])
     ensure
       Rake::Task["test:docker:shell"].reenable
     end
 
-    desc "Start backend services for development (default backend: fs)"
+    desc "Start backend services for development (default backend: #{runner.default_backend}, or OPTK_TEST_DOCKER_BACKEND)"
     task :up, [:backend] do |_t, args|
       runner.up(backend: args[:backend])
     end

@@ -19,9 +19,9 @@ on:
         required: true
         default: "openjdk-17-jre-headless"
       tag_latest:
-        description: "Also tag this build as latest (the plain `docker build` default in scaffolded Dockerfiles)"
+        description: "Also tag this build as latest (the plain `docker build` default in scaffolded Dockerfiles). Set true only for the default Ruby line; releases always tag latest"
         required: true
-        default: "true"
+        default: "false"
       push_image:
         description: "Push to Docker Hub (false builds only)"
         required: true
