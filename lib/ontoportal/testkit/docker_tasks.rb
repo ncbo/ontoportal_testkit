@@ -23,6 +23,12 @@ module Ontoportal
       BASE_IMAGE_ARG = /^\s*ARG\s+TESTKIT_BASE_IMAGE\b/
       BUILDX_DOCKER_DRIVER_HOWTO = "switch to a buildx builder with the docker driver " \
         "(see `docker buildx ls`, e.g. `docker buildx use default`) or unset BUILDX_BUILDER".freeze
+      # Values of OPTK_RUN_MODE, the same as the CI workflow's OPTK_CI_RUN_MODE;
+      # the first is the default.
+      RUN_MODES = %w[native container].freeze
+      # Backend for `shell`, `shell:dev` and `up` when none is given; override
+      # with OPTK_TEST_DOCKER_BACKEND. Not 4store: components are moving off it.
+      DEFAULT_BACKEND = :vo
 
       BACKENDS = {
         ag: {
@@ -84,11 +90,31 @@ module Ontoportal
       end
 
       def default_backend
-        (ENV["OPTK_TEST_DOCKER_BACKEND"] || "fs").to_sym
+        raw = ENV["OPTK_TEST_DOCKER_BACKEND"].to_s.strip.downcase
+        raw.empty? ? DEFAULT_BACKEND : raw.to_sym
       end
 
       def component_config
         @component_config ||= Ontoportal::Testkit::ComponentConfig.new
+      end
+
+      # What the bare `test:docker:<backend>` task runs: host Ruby by default
+      # (`native`), or the `:container` task when OPTK_RUN_MODE=container. Lets
+      # a developer opt into isolated, portless runs without retyping the
+      # suffix; the explicit `:container` tasks ignore the variable.
+      def run_backend(key)
+        return run_host_backend(key) unless run_mode == "container"
+
+        puts "OPTK_RUN_MODE=container: running test:docker:#{key} in a container"
+        run_container_backend(key)
+      end
+
+      def run_mode
+        raw = ENV["OPTK_RUN_MODE"].to_s.strip.downcase
+        return RUN_MODES.first if raw.empty?
+        return raw if RUN_MODES.include?(raw)
+
+        abort_with("Unknown OPTK_RUN_MODE=#{raw.inspect}. Expected one of: #{RUN_MODES.join(", ")}")
       end
 
       def run_host_backend(key)
