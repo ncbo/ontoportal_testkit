@@ -1,7 +1,7 @@
 PATH
   remote: .
   specs:
-    ontoportal_testkit (0.1.0)
+    ontoportal_testkit (0.3.0)
       rake (>= 13.0)
 
 GEM
