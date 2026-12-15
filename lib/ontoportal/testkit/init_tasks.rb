@@ -16,9 +16,15 @@ module Ontoportal
 
       def run(force_arg: nil)
         force = FORCE_VALUES.include?(force_arg.to_s.strip.downcase)
-        # A create_only file belongs to the repo once it exists, so init never
-        # diffs or overwrites it, not even with force.
-        kept, targets = scaffold_targets.partition { |t| t[:create_only] && File.exist?(t[:path]) }
+        # A create_only file belongs to the repo once it exists (under its path
+        # or any of its `also_as` names), so init never diffs or overwrites it,
+        # not even with force.
+        kept = []
+        targets = scaffold_targets.reject do |t|
+          existing = t[:create_only] && [t[:path], *t[:also_as]].find { |path| File.exist?(path) }
+          kept << existing if existing
+          existing
+        end
 
         print_all_content_diffs(targets) unless force
 
@@ -49,7 +55,7 @@ module Ontoportal
         puts "Written: #{written.join(", ")}" unless written.empty?
         puts "Unchanged: #{unchanged.join(", ")}" unless unchanged.empty?
         puts "Skipped (already exists): #{skipped.join(", ")}" unless skipped.empty?
-        puts "Kept (created only when missing, never overwritten): #{kept.map { |t| t[:path] }.join(", ")}" unless kept.empty?
+        puts "Kept (created only when missing, never overwritten): #{kept.join(", ")}" unless kept.empty?
 
         unless force
           puts "Use force overwrite (zsh-safe):"
@@ -111,7 +117,8 @@ module Ontoportal
             # Repo-wide: it may also hold other ecosystems or a target-branch.
             path: File.join(".github", "dependabot.yml"),
             content: read_template(template_path(".github", "dependabot.yml")),
-            create_only: true
+            create_only: true,
+            also_as: [File.join(".github", "dependabot.yaml")]
           }
         ]
 
