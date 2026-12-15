@@ -160,6 +160,25 @@ bundle exec rake test:docker:all:container
 bundle exec rake "test:docker:down[all]"
 ```
 
+`test:docker:shell`, `shell:dev` and `up` use Virtuoso (`vo`) when you don't name a backend. Set `OPTK_TEST_DOCKER_BACKEND` to `ag`, `fs`, `vo` or `gd` to change that.
+
+### Host Ruby or container
+
+Each backend task comes in two modes:
+
+- `test:docker:fs` runs the tests on your host Ruby against backends that publish fixed host ports (6379, 8983, 9000, ...). Two components can't run this way at the same time.
+- `test:docker:fs:container` runs the tests inside the test container. Nothing is published on the host, so several components (and backends) can run at once. CI uses this mode.
+
+To make the bare tasks run in a container on your machine, set:
+
+```bash
+export OPTK_RUN_MODE=container   # default: native (host Ruby)
+```
+
+`test:docker:fs` then behaves like `test:docker:fs:container`; add `OPTK_TEST_DOCKER_CONTAINER_DEV_MODE=1` for the dev loop below. The explicit `:container` tasks ignore the variable, and `up` and `up:all` always publish host ports. The values are the same as the CI workflow's `OPTK_CI_RUN_MODE`.
+
+The variable reaches every bare backend task your shell runs, including ones named in `OPTK_INTEGRATION_RAKE_TASKS`. Unset it (or set `native`) when you mean to check host-Ruby compatibility.
+
 ### Faster Linux Docker test loop
 
 By default, `test:docker:*:container` runs with `docker compose run --build`, which ensures a fresh image but adds rebuild overhead.
