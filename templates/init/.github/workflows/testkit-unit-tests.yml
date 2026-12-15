@@ -65,9 +65,10 @@ jobs:
         env:
           CI: "true"
           TESTOPTS: "--verbose"
-          # Native mode means host Ruby even if OPTK_TEST_DOCKER_MODE is set as
-          # a repo or org variable; the :container tasks ignore it.
-          OPTK_TEST_DOCKER_MODE: host
+          # The bare task this step runs in native mode must stay native even
+          # if OPTK_RUN_MODE is set as a repo or org variable; the :container
+          # tasks ignore it.
+          OPTK_RUN_MODE: native
           BACKEND: ${{ matrix.backend }}
         run: |
           MODE="${OPTK_CI_RUN_MODE:-container}"

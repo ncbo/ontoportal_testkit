@@ -18,9 +18,9 @@ module Ontoportal
       SERVICE_OVERRIDE_DIR = File.join(COMPOSE_ROOT, "services")
       RUNTIME_OVERRIDE_DIR = File.join(COMPOSE_ROOT, "runtime")
       CONTAINER_NO_PORTS_OVERRIDE = File.join(RUNTIME_OVERRIDE_DIR, "no-ports.yml")
-      # Values of OPTK_TEST_DOCKER_MODE; the first is the default. `native` is
-      # accepted for host, matching the CI workflow's OPTK_CI_RUN_MODE.
-      DOCKER_MODES = %w[host container].freeze
+      # Values of OPTK_RUN_MODE, the same as the CI workflow's OPTK_CI_RUN_MODE;
+      # the first is the default.
+      RUN_MODES = %w[native container].freeze
 
       BACKENDS = {
         ag: {
@@ -89,23 +89,23 @@ module Ontoportal
         @component_config ||= Ontoportal::Testkit::ComponentConfig.new
       end
 
-      # What the bare `test:docker:<backend>` task runs: host Ruby by default,
-      # or the `:container` task when OPTK_TEST_DOCKER_MODE=container. Lets a
-      # developer opt into isolated, portless runs without retyping the suffix;
-      # the explicit `:container` tasks ignore the variable.
+      # What the bare `test:docker:<backend>` task runs: host Ruby by default
+      # (`native`), or the `:container` task when OPTK_RUN_MODE=container. Lets
+      # a developer opt into isolated, portless runs without retyping the
+      # suffix; the explicit `:container` tasks ignore the variable.
       def run_backend(key)
-        return run_host_backend(key) unless docker_mode == "container"
+        return run_host_backend(key) unless run_mode == "container"
 
-        puts "OPTK_TEST_DOCKER_MODE=container: running test:docker:#{key} in a container"
+        puts "OPTK_RUN_MODE=container: running test:docker:#{key} in a container"
         run_container_backend(key)
       end
 
-      def docker_mode
-        raw = ENV["OPTK_TEST_DOCKER_MODE"].to_s.strip.downcase
-        return DOCKER_MODES.first if raw.empty? || raw == "native"
-        return raw if DOCKER_MODES.include?(raw)
+      def run_mode
+        raw = ENV["OPTK_RUN_MODE"].to_s.strip.downcase
+        return RUN_MODES.first if raw.empty?
+        return raw if RUN_MODES.include?(raw)
 
-        abort_with("Unknown OPTK_TEST_DOCKER_MODE=#{raw.inspect}. Expected one of: #{DOCKER_MODES.join(", ")} (or native)")
+        abort_with("Unknown OPTK_RUN_MODE=#{raw.inspect}. Expected one of: #{RUN_MODES.join(", ")}")
       end
 
       def run_host_backend(key)

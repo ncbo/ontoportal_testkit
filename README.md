@@ -170,12 +170,12 @@ Each backend task comes in two modes:
 To make the bare tasks run in a container on your machine, set:
 
 ```bash
-export OPTK_TEST_DOCKER_MODE=container   # default: host
+export OPTK_RUN_MODE=container   # default: native (host Ruby)
 ```
 
-`test:docker:fs` then behaves like `test:docker:fs:container`; add `OPTK_TEST_DOCKER_CONTAINER_DEV_MODE=1` for the dev loop below. The explicit `:container` tasks ignore the variable, and `up` and `up:all` always publish host ports. `native` is accepted as another name for `host`.
+`test:docker:fs` then behaves like `test:docker:fs:container`; add `OPTK_TEST_DOCKER_CONTAINER_DEV_MODE=1` for the dev loop below. The explicit `:container` tasks ignore the variable, and `up` and `up:all` always publish host ports. The values are the same as the CI workflow's `OPTK_CI_RUN_MODE`.
 
-The variable reaches every bare backend task your shell runs, including ones named in `OPTK_INTEGRATION_RAKE_TASKS`. Unset it (or set `host`) when you mean to check host-Ruby compatibility.
+The variable reaches every bare backend task your shell runs, including ones named in `OPTK_INTEGRATION_RAKE_TASKS`. Unset it (or set `native`) when you mean to check host-Ruby compatibility.
 
 ### Faster Linux Docker test loop
 

@@ -9,7 +9,7 @@ namespace :test do
     runner = Ontoportal::Testkit::DockerTasks.new
 
     runner.backend_keys.each do |key|
-      desc "Run unit tests with #{runner.backend_label(key)} backend (docker deps, host Ruby; OPTK_TEST_DOCKER_MODE=container runs it in a container)"
+      desc "Run unit tests with #{runner.backend_label(key)} backend (docker deps, host Ruby; OPTK_RUN_MODE=container runs it in a container)"
       task key do
         runner.run_backend(key)
       end
