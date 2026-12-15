@@ -211,6 +211,37 @@ Dev mode reuses the existing test image and its gem volume, so after a `.ruby-ve
 `test:docker:<backend>:container` (without `:dev`) to rebuild the image on the new Ruby, and remove the gem
 volume (`docker volume rm <component>-<backend>-container-bundle`) so gems are reinstalled for it.
 
+## Debug an Ontology Against Real Data
+
+These tasks let you troubleshoot `ontologies_linked_data` (or any component that participates in ontology processing) end-to-end against a real remote ontology, without rsyncing a production repository folder.
+
+Topology: fully-local stack (triplestore + Redis + Solr from `test:docker:up:all`) plus `ncbo_cron`'s existing `bin/ncbo_ontology_{import,pull,process}` CLIs. The importer pulls the `Ontology` + `OntologySubmission` records from a remote BioPortal API into the local triplestore and points `pullLocation` at the remote download URL; a subsequent `pull` + `process` fetches the file over HTTPS and runs the full processing pipeline locally. Entirely isolated from the source portal — safe to mutate, repeatable, and driven by public APIs.
+
+Requires a local `ncbo_cron` checkout (sibling to the consumer component by default) whose `config/config.rb` points at localhost for the triplestore / Redis / Solr ports used by `test:docker:up:all`.
+
+### Daily loop
+
+Run these from a consumer component repo (e.g. `ontologies_linked_data`):
+
+```bash
+export OPTK_SOURCE_PORTAL_APIKEY=<your-apikey>
+
+bundle exec rake test:testkit:local:up                                   # once per session
+bundle exec rake 'test:testkit:ontology:import[DOID]'                    # once per ontology
+bundle exec rake 'test:testkit:ontology:process[DOID]'                   # repeat to iterate
+```
+
+Iterate on `ontologies_linked_data` changes by re-running `ontology:process` — no re-import needed.
+
+Tear down with `bundle exec rake 'test:docker:down[all]'`; the triplestore is disposable.
+
+### Env vars
+
+- `OPTK_SOURCE_PORTAL_APIKEY` — **required**. An apikey for the remote BioPortal API.
+- `OPTK_SOURCE_PORTAL_URL` — remote BioPortal API base URL. Default: `https://data.bioontology.org`.
+- `OPTK_ADMIN_USER` — username that administers imported ontologies. Default: `admin` (seeded automatically by `test:testkit:local:up`).
+- `OPTK_NCBO_CRON_PATH` — absolute path to your local `ncbo_cron` checkout. Default: sibling `../ncbo_cron` (and also probes the current working directory).
+
 ## Integration Smoke Test Against a Real Component
 
 These integration smoke tasks are maintainer-focused for the `ontoportal_testkit` repo.
