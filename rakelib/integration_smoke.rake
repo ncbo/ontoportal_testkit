@@ -1,4 +1,5 @@
 require "ontoportal/testkit/integration_tasks"
+require "ontoportal/testkit/stack_walk"
 
 namespace :test do
   namespace :testkit do
@@ -21,6 +22,19 @@ namespace :test do
       task :configured do
         runner.configured
       end
+
+      namespace :stack do
+        walk = Ontoportal::Testkit::StackWalk.new
+        Ontoportal::Testkit::StackWalk::TARGETS.each do |gem_name, key|
+          desc "Validate a ref of #{gem_name} against every component that depends on it (env: OPTK_#{key}_PATH | OPTK_#{key}_REPO_BRANCH | OPTK_#{key}_REPO_REF [| OPTK_#{key}_REPO_URL], OPTK_#{key}_COMPONENTS, co-overrides OPTK_<SPARQL_CLIENT|GOO|OLD>_PATH or _REPO_*, OPTK_STACK_BASE, OPTK_INTEGRATION_RAKE_TASKS, OPTK_INTEGRATION_FAIL_FAST)"
+          task gem_name.tr("-", "_") do
+            walk.run(gem_name)
+          end
+        end
+      end
+
+      desc "Alias for test:testkit:integration:stack:sparql_client"
+      task sparql_client: "stack:sparql_client"
     end
   end
 end

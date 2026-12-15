@@ -31,7 +31,7 @@ This creates `.ontoportal-testkit.yml`, `Dockerfile`, `rakelib/ontoportal_testki
 If `./Dockerfile` already builds something else (e.g. a production image), set `dockerfile:` in `.ontoportal-testkit.yml` (or `DOCKERFILE=` at init) to use another path for the test image.
 If the test image is a stage of a multi-stage Dockerfile, name it with `target:`; without it the last stage is built.
 With `target:` set, that Dockerfile is the component's own, so `init` keeps it rather than writing the template there.
-Re-running `init` keeps the configured `dockerfile:`, `target:` and `base_image:`.
+Re-running `init` keeps the existing `component_name:`, `app_service:`, `dockerfile:`, `target:`, `base_image:`, `backends:` and `dependency_services:`; the init env vars (`COMPONENT_NAME`, `APP_SERVICE`, `DOCKERFILE`, `DEPENDENCY_SERVICES`) still override them.
 If you do not want the `rakelib` loader file, you can instead add this in component `Rakefile`:
 
 ```ruby
@@ -70,6 +70,15 @@ The testkit doesn't refresh an image it finds locally. After a testkit release c
 or a tag is republished, remove the local copy (`docker image rm ontoportal/testkit-base:ruby3.4.13-bookworm`) or
 rebuild it with `build_base` below.
 
+A locally built base image only reaches the test build through a buildx builder with the `docker` driver (the
+default). A `docker-container` builder (from `docker buildx create --use` or `docker/setup-buildx-action`) reads
+`FROM` images from Docker Hub, not from the local image store. If `docker buildx ls` marks one as active, switch back
+(`docker buildx use default`) or unset `BUILDX_BUILDER`; the testkit stops before building an image that builder
+couldn't use.
+
+The testkit only manages the base image when the test Dockerfile declares `ARG TESTKIT_BASE_IMAGE`. A Dockerfile
+with its own `FROM` (e.g. a component's multi-stage Dockerfile used with `target:`) is left alone.
+
 To use another image, set `base_image:` in `.ontoportal-testkit.yml` or export `TESTKIT_BASE_IMAGE`; the
 environment wins. The testkit only pulls or builds its own `ontoportal/testkit-base` tags; other images are
 left to Docker.
@@ -90,8 +99,8 @@ bundle exec rake "test:testkit:docker:build_base[3.4.13,bookworm,ontoportal/test
 ```
 
 The JRE comes from Debian, which ships one Java LTS per release (bookworm: 17, trixie: 21). When building
-for another distro, set `JAVA_PACKAGE` to a JRE package that exists there, e.g.
-`JAVA_PACKAGE=openjdk-21-jre-headless` for trixie.
+for another distro, set `OPTK_JAVA_PACKAGE` to a JRE package that exists there, e.g.
+`OPTK_JAVA_PACKAGE=openjdk-21-jre-headless` for trixie.
 
 Published base images:
 
@@ -160,6 +169,25 @@ bundle exec rake test:docker:all:container
 bundle exec rake "test:docker:down[all]"
 ```
 
+`test:docker:shell`, `shell:dev` and `up` use Virtuoso (`vo`) when you don't name a backend. Set `OPTK_TEST_DOCKER_BACKEND` to `ag`, `fs`, `vo` or `gd` to change that.
+
+### Host Ruby or container
+
+Each backend task comes in two modes:
+
+- `test:docker:fs` runs the tests on your host Ruby against backends that publish fixed host ports (6379, 8983, 9000, ...). Two components can't run this way at the same time.
+- `test:docker:fs:container` runs the tests inside the test container. Nothing is published on the host, so several components (and backends) can run at once. CI uses this mode.
+
+To make the bare tasks run in a container on your machine, set:
+
+```bash
+export OPTK_RUN_MODE=container   # default: native (host Ruby)
+```
+
+`test:docker:fs` then behaves like `test:docker:fs:container`; add `OPTK_TEST_DOCKER_CONTAINER_DEV_MODE=1` for the dev loop below. The explicit `:container` tasks ignore the variable, and `up` and `up:all` always publish host ports. The values are the same as the CI workflow's `OPTK_CI_RUN_MODE`.
+
+The variable reaches every bare backend task your shell runs, including ones named in `OPTK_INTEGRATION_RAKE_TASKS`. Unset it (or set `native`) when you mean to check host-Ruby compatibility.
+
 ### Faster Linux Docker test loop
 
 By default, `test:docker:*:container` runs with `docker compose run --build`, which ensures a fresh image but adds rebuild overhead.
@@ -178,6 +206,10 @@ Dev aliases enable `OPTK_TEST_DOCKER_CONTAINER_DEV_MODE=1`, which implies:
 - `OPTK_TEST_DOCKER_CONTAINER_BUNDLE_VOLUME=1` (named volume at `/usr/local/bundle`)
 
 You can also set these flags independently if you only want part of the behavior.
+
+Dev mode reuses the existing test image and its gem volume, so after a `.ruby-version` bump run one
+`test:docker:<backend>:container` (without `:dev`) to rebuild the image on the new Ruby, and remove the gem
+volume (`docker volume rm <component>-<backend>-container-bundle`) so gems are reinstalled for it.
 
 ## Debug an Ontology Against Real Data
 
@@ -221,6 +253,8 @@ You can run an opt-in smoke test against a local component checkout (for example
 OPTK_COMPONENT_PATH=../goo bundle exec rake test:testkit:integration:component
 ```
 
+This testkit's working tree (uncommitted edits included) is vendored into the copy under `.optk-overrides/ontoportal_testkit`, the copy's `Gemfile` entry is rewritten to a `path:` source, and the copy's rendered `Dockerfile` gets a `COPY .optk-overrides` line, so container tasks test your local testkit without pushing it. The component's `Gemfile` must already declare `ontoportal_testkit` on one line from a `git:`/`github:` source.
+
 By default, this runs `test:docker:fs:container` in the temporary component copy.
 You can override the task list:
 
@@ -263,6 +297,34 @@ components:
 
 This file is intended for maintaining `ontoportal_testkit` itself.
 It is not required for regular component usage of testkit tasks.
+
+### Cross-stack: test a change against its dependents
+
+When you change `ontologies_linked_data`, `goo` or `sparql-client`, run the components that depend on it against your checkout:
+
+```bash
+bundle exec rake test:testkit:integration:stack:ontologies_linked_data   # api, annotator, recommender, cron
+bundle exec rake test:testkit:integration:stack:goo                      # OLD + the above
+bundle exec rake test:testkit:integration:stack:sparql_client            # goo + all of the above
+```
+
+Each component is copied (sibling checkout under `../`, else cloned) into a tmpdir. The gem under test and this testkit are vendored into the copy under `.optk-overrides/` (their working trees: uncommitted edits and untracked, non-ignored files included), the copy's `Gemfile` entries are rewritten to `path:` sources, and the copy's tests run. The walk prints where each overridden gem loads from and fails the component if it isn't the vendored copy. A component is **skipped**, not failed, when it isn't on the testkit yet or doesn't source the gem from git (the override can't reach it); the summary lists passed, failed and skipped separately, and a run where everything was skipped fails.
+
+Env vars, with `<KEY>` = `OLD`, `GOO` or `SPARQL_CLIENT`:
+
+- `OPTK_<KEY>_PATH` — checkout of the gem under test (default: sibling `../<gem>`)
+- `OPTK_<KEY>_REPO_BRANCH` / `OPTK_<KEY>_REPO_REF` / `OPTK_<KEY>_REPO_URL` — clone a branch or SHA instead
+- `OPTK_<KEY>_COMPONENTS` — comma-separated walk, overriding the default list (the libraries above the gem in `StackWalk::TARGETS`, then `StackWalk::APPS`)
+- `OPTK_<OTHER_KEY>_PATH` (or `_REPO_BRANCH` / `_REPO_REF` / `_REPO_URL`) — also override another stack gem, for a change that spans repos
+- `OPTK_STACK_BASE`, `OPTK_INTEGRATION_RAKE_TASKS` (default `test:docker:fs:container`), `OPTK_INTEGRATION_FAIL_FAST`
+
+Container tasks are the default: the vendored overrides are in the build context and the walk adds a `COPY .optk-overrides` line to the copy's rendered `Dockerfile`, so the image's `bundle install` uses them, and no host ports are bound, so the walk can run beside other test stacks. Host tasks (`test:docker:<backend>`) also work but bind the backends' usual host ports (6379, 8983, 9000, ...). Either way the host runs `bundle install` for each component, since the rake tasks that drive Docker run there.
+
+```bash
+OPTK_OLD_REPO_BRANCH=my-feature \
+OPTK_INTEGRATION_RAKE_TASKS=test:docker:fs:container,test:docker:ag:container \
+bundle exec rake test:testkit:integration:stack:ontologies_linked_data
+```
 
 Optional clone controls:
 
