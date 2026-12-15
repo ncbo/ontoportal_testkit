@@ -41,7 +41,12 @@ module Ontoportal
       # for a version no official ruby image has, leaves the Dockerfile's own
       # default in charge.
       def base_image
-        string_setting("base_image") || BaseImage.tag_for(ruby_version || BaseImage::DEFAULT_RUBY_VERSION)
+        explicit_base_image || BaseImage.tag_for(ruby_version || BaseImage::DEFAULT_RUBY_VERSION)
+      end
+
+      # `base_image:` as written in the config; nil when it isn't set.
+      def explicit_base_image
+        string_setting("base_image")
       end
 
       def backends
