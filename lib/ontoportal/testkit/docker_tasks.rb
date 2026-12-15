@@ -1,7 +1,9 @@
 require "fileutils"
+require "json"
 require "open3"
 require "rbconfig"
 require "shellwords"
+require "socket"
 require_relative "component_config"
 
 module Ontoportal
@@ -198,6 +200,27 @@ module Ontoportal
         end
       end
 
+      # Host ports the given stack selection would publish, sorted and deduped.
+      #
+      # Public so the maintainer-only compose contract check exercises the same
+      # derivation the port preflight uses, rather than a parallel
+      # reimplementation that could drift from it.
+      def published_ports_for(key: nil, container: false, all_backends: false)
+        profiles = if all_backends
+          all_backend_profiles(container: container)
+        else
+          selected_profiles(key, container: container)
+        end
+
+        # `config` resolves files without touching the daemon, so the project
+        # name is irrelevant here — nothing is created under it.
+        configured_port_bindings(
+          files: compose_files_for(key, container: container),
+          profiles: profiles,
+          compose_scope: "optk-probe"
+        ).map { |binding| binding[:port] }.uniq.sort
+      end
+
       private
 
       def down_backend(key)
@@ -238,6 +261,23 @@ module Ontoportal
       def shell!(cmd)
         puts "Running: #{cmd}"
         system(cmd) || abort_with("Command failed: #{cmd}")
+      end
+
+      # [stdout, success, stderr], without echoing — these run on every `up` and
+      # shouldn't spam the log. `config` output is parsed as JSON, so stderr
+      # (compose warnings) is kept apart from it. String form is required: compose_base
+      # prefixes `OPTK_TESTKIT_ROOT=...` as a shell assignment, and base.yml
+      # declares `${OPTK_TESTKIT_ROOT:?...}`.
+      #
+      # No `capture!` counterpart: callers want their own failure policy (abort
+      # with the output for `config`, fail open for `ps`).
+      def capture(cmd)
+        out, err, status = Open3.capture3(cmd)
+        [out, status.success?, err]
+      end
+
+      def skip_port_checks?
+        env_true?("OPTK_TEST_DOCKER_SKIP_PORT_CHECKS")
       end
 
       def cfg!(key)
@@ -348,8 +388,8 @@ module Ontoportal
       # docker-container and the others pull FROM images from the registry.
       # nil when it can't be determined.
       def buildx_driver
-        output, status = Open3.capture2e("docker", "buildx", "inspect")
-        status.success? ? output[/^Driver:\s*(\S+)/, 1] : nil
+        output, ok = capture("docker buildx inspect")
+        ok ? output[/^Driver:\s*(\S+)/, 1] : nil
       rescue SystemCallError
         nil
       end
@@ -505,10 +545,33 @@ module Ontoportal
         configured
       end
 
+      # Every task that brings containers up funnels through here, so the host
+      # port preflight lives here rather than at the call sites. That is also
+      # what makes it correct for with_container_stack, which passes a narrowed
+      # profile list — deriving the port set from the `profiles:` argument is
+      # automatically right, where deriving it at the call site would not be.
       def compose_up(files:, profiles:, compose_scope:)
         ensure_testkit_initialized!
+        bindings = configured_port_bindings(files: files, profiles: profiles, compose_scope: compose_scope)
+        ensure_host_ports_available!(bindings, compose_scope: compose_scope)
+        remove_created_containers!(files: files, profiles: profiles, compose_scope: compose_scope)
         shell!("#{compose_base(files, compose_scope: compose_scope)} #{profile_flags(profiles)} up -d --wait --wait-timeout #{timeout}")
         mark_compose_started!(compose_scope)
+      end
+
+      # A container whose first start failed (a port conflict, say) is left in
+      # `created` state, and Docker Engine starts it later with no networking at
+      # all (moby/moby#51758, unfixed as of Engine 29.x): healthy by its
+      # container-local healthcheck, unreachable from the host. Remove just
+      # those before `up`. They never ran, so no logs are lost; running and
+      # exited containers are left alone.
+      def remove_created_containers!(files:, profiles:, compose_scope:)
+        out, ok = capture("#{compose_base(files, compose_scope: compose_scope)} #{profile_flags(profiles)} ps -a --status created -q")
+        ids = ok ? out.split : []
+        return if ids.empty?
+
+        puts "Removing #{ids.size} container(s) of #{compose_scope} left in `created` state by an earlier failed start (moby/moby#51758)"
+        shell!("docker rm -f #{ids.map { |id| Shellwords.escape(id) }.join(" ")}")
       end
 
       def compose_down(files:, compose_scope:, profiles: [])
@@ -516,6 +579,143 @@ module Ontoportal
 
         cmd = [compose_base(files, compose_scope: compose_scope), profile_flags(profiles), "down"].reject(&:empty?).join(" ")
         shell!(cmd)
+      end
+
+      # Resolved host port bindings for a compose selection, straight from
+      # `docker compose config`. base.yml stays the single source of truth, and
+      # :container mode yields [] for free because runtime/no-ports*.yml strip
+      # every `ports` entry — so the guards below are inert there by construction.
+      def configured_port_bindings(files:, profiles:, compose_scope:)
+        cmd = [
+          compose_base(files, compose_scope: compose_scope),
+          profile_flags(profiles),
+          "config --format json"
+        ].reject(&:empty?).join(" ")
+
+        out, ok, err = capture(cmd)
+        # Not a false positive worth tolerating: `up` would fail on the same input.
+        abort_with("Could not resolve compose config for project #{compose_scope}:\n#{err}#{out}") unless ok
+
+        parsed = parse_compose_config(out, compose_scope: compose_scope)
+        services = parsed.is_a?(Hash) ? parsed["services"] : nil
+        return [] unless services.is_a?(Hash)
+
+        services.flat_map do |service_name, service|
+          ports = service.is_a?(Hash) ? service["ports"] : nil
+          Array(ports).filter_map do |port|
+            next unless port.is_a?(Hash)
+
+            published = port["published"].to_s[/\d+/]
+            next unless published
+
+            {port: published.to_i, host_ip: port["host_ip"].to_s, service: service_name}
+          end
+        end
+      end
+
+      def parse_compose_config(raw, compose_scope:)
+        JSON.parse(raw.to_s)
+      rescue JSON::ParserError => e
+        abort_with("Could not parse compose config JSON for project #{compose_scope}: #{e.message}")
+      end
+
+      # Aborts when a host port the stack is about to publish is already taken.
+      # Without this, the conflict surfaces as a bare compose bind error naming no
+      # culprit — and on Engine 29.x it can leave containers that later come up
+      # healthy but unreachable (moby/moby#51758).
+      def ensure_host_ports_available!(bindings, compose_scope:)
+        return if bindings.empty? || skip_port_checks?
+
+        conflicts = bindings.uniq { |binding| binding[:port] }.filter_map do |binding|
+          next unless host_port_taken?(binding)
+
+          holder = docker_port_holder(binding[:port])
+          # Our own already-running stack is not a conflict: `up[fs]` followed by
+          # `test:docker:fs` is a legitimate sequence, and up/up:all deliberately
+          # leave stacks running.
+          next if holder && holder[:project] == compose_scope
+
+          {port: binding[:port], service: binding[:service], holder: holder}
+        end
+        return if conflicts.empty?
+
+        abort_with(port_conflict_message(conflicts, compose_scope: compose_scope))
+      end
+
+      def host_port_taken?(binding)
+        probe_hosts(binding[:host_ip]).any? { |host| port_bind_fails?(host, binding[:port]) }
+      end
+
+      # base.yml publishes without a host_ip, and docker then binds both 0.0.0.0
+      # and [::] — so probe both. An explicit host_ip is honored if one ever appears.
+      def probe_hosts(host_ip)
+        ip = host_ip.to_s.strip
+        return [ip] unless ip.empty? || ip == "0.0.0.0" || ip == "::"
+
+        ["0.0.0.0", "::"]
+      end
+
+      # Only EADDRINUSE counts as a conflict. IPv6 being unavailable
+      # (EAFNOSUPPORT/EADDRNOTAVAIL) or a sandboxed bind (EACCES/EPERM) means
+      # "unknown" — allow it through. A false positive blocks a legitimate run; a
+      # false negative merely defers to compose's own bind error.
+      #
+      # TCPServer sets SO_REUSEADDR, so a port in TIME_WAIT does not false-positive.
+      def port_bind_fails?(host, port)
+        server = TCPServer.new(host, port)
+        false
+      rescue Errno::EADDRINUSE
+        true
+      rescue SystemCallError
+        false
+      ensure
+        server&.close
+      end
+
+      # Attribution only, and best effort. `--filter publish=` matches live
+      # bindings, so nil just means "not a running docker container" — which is
+      # still worth reporting, as a non-docker holder. Never let a docker failure
+      # here block a run.
+      def docker_port_holder(port)
+        template = '{{.Names}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}'
+        out, ok = capture("docker ps --filter publish=#{port} --format #{Shellwords.escape(template)}")
+        return nil unless ok
+
+        line = out.lines.map(&:strip).reject(&:empty?).first
+        return nil unless line
+
+        name, project, service = line.split("|", 3)
+        {name: name.to_s, project: project.to_s, service: service.to_s}
+      end
+
+      def port_conflict_message(conflicts, compose_scope:)
+        lines = ["Host port conflict(s) detected before `docker compose up` (project #{compose_scope}):", ""]
+        conflicts.each { |conflict| lines << port_conflict_line(conflict) }
+
+        projects = conflicts.filter_map { |conflict| conflict[:holder]&.fetch(:project) }.reject(&:empty?).uniq
+        lines << ""
+        if projects.empty?
+          lines << "Free those ports, then retry."
+        else
+          lines << "Free those ports, or stop the other stack(s):"
+          projects.each { |project| lines << "  docker compose -p #{project} down" }
+        end
+
+        lines << ""
+        lines << "Container-mode tasks publish no host ports and are unaffected: run the task's"
+        lines << "`:container` variant, or set OPTK_RUN_MODE=container for the bare test tasks."
+        lines << ""
+        lines << "Override with OPTK_TEST_DOCKER_SKIP_PORT_CHECKS=1 (compose up will then fail on bind)."
+        lines.join("\n")
+      end
+
+      def port_conflict_line(conflict)
+        holder = conflict[:holder]
+        return format("  %-6s held by a process outside docker", conflict[:port]) if holder.nil? || holder[:name].empty?
+
+        details = ["compose project: #{holder[:project].empty? ? "none" : holder[:project]}"]
+        details << "service: #{holder[:service]}" unless holder[:service].empty?
+        format("  %-6s held by container %s (%s)", conflict[:port], holder[:name], details.join(", "))
       end
 
       def mark_compose_started!(compose_scope)

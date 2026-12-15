@@ -1,3 +1,4 @@
+require "ontoportal/testkit/compose_contract"
 require "ontoportal/testkit/integration_tasks"
 require "ontoportal/testkit/stack_walk"
 
@@ -35,6 +36,11 @@ namespace :test do
 
       desc "Alias for test:testkit:integration:stack:sparql_client"
       task sparql_client: "stack:sparql_client"
+
+      desc "Verify the packaged compose files publish the expected host ports (docker compose config only; creates nothing)"
+      task :compose_ports do
+        Ontoportal::Testkit::ComposeContract.new.run
+      end
     end
   end
 end

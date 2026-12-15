@@ -211,6 +211,58 @@ Dev mode reuses the existing test image and its gem volume, so after a `.ruby-ve
 `test:docker:<backend>:container` (without `:dev`) to rebuild the image on the new Ruby, and remove the gem
 volume (`docker volume rm <component>-<backend>-container-bundle`) so gems are reinstalled for it.
 
+### Host Port Conflicts
+
+Host-Ruby tasks (`test:docker:fs`, `test:docker:up[fs]`, …) publish backend ports on the host so
+your local Ruby can reach them. (`test:docker:<backend>` is a host-Ruby task unless it has been
+switched to run in a container.) Running two OntoPortal components at once therefore collides:
+
+| Task | Host ports published |
+| --- | --- |
+| `test:docker:fs` / `up[fs]` | 6379, 8983, 9000 |
+| `test:docker:ag` / `up[ag]` | 6379, 8983, 10035 |
+| `test:docker:vo` / `up[vo]` | 1111, 6379, 8890, 8983 |
+| `test:docker:gd` / `up[gd]` | 6379, 7200, 7300, 8983 |
+| `test:docker:up:all` | all eight of the above |
+| `mgrep` dependency service | adds 55556 |
+
+`compose_up` checks those ports before starting anything and aborts naming the container and
+compose project holding each one, rather than letting compose fail with a bare bind error:
+
+```
+Host port conflict(s) detected before `docker compose up` (project ontologies_linked_data-fs):
+
+  8983   held by container goo-fs-solr-ut-1 (compose project: goo-fs, service: solr-ut)
+
+Free those ports, or stop the other stack(s):
+  docker compose -p goo-fs down
+```
+
+Ports held by your own component's already-running stack are not treated as conflicts, so
+`up[fs]` followed by `test:docker:fs` works as expected.
+
+**Container-mode tasks publish nothing on the host and are the recommended way to run two
+components at the same time:**
+
+```bash
+bundle exec rake test:docker:fs:container
+```
+
+or, to make the bare tasks do that, `export OPTK_RUN_MODE=container` (see [Host Ruby or container](#host-ruby-or-container)).
+
+One escape hatch, off by default: `OPTK_TEST_DOCKER_SKIP_PORT_CHECKS=1` skips the preflight, and
+`docker compose up` will then fail on bind instead.
+
+#### Why the check exists
+
+[moby/moby#51758](https://github.com/moby/moby/issues/51758) (unfixed as of Docker Engine 29.x): a
+container whose first start fails on a port conflict loses its network config, and every later
+start attaches no networking at all. Because the backend healthchecks in `base.yml` are
+container-local, `docker compose up --wait` then reports the stack **healthy while nothing is
+reachable from the host**. Catching the conflict before `up` keeps that from happening, and every
+`up` first removes any of the project's containers still in that `created` state, so one that does
+fail can't come back portless. Those containers never started, so no logs are lost.
+
 ## Debug an Ontology Against Real Data
 
 These tasks let you troubleshoot `ontologies_linked_data` (or any component that participates in ontology processing) end-to-end against a real remote ontology, without rsyncing a production repository folder.
@@ -284,6 +336,33 @@ Or run all components listed in `.ontoportal-testkit.integration.yml`:
 ```bash
 bundle exec rake test:testkit:integration:configured
 ```
+
+Config example:
+
+```yaml
+repo_org: ncbo
+components:
+  - goo
+  - ontologies_linked_data
+  - ontologies_api
+```
+
+This file is intended for maintaining `ontoportal_testkit` itself.
+It is not required for regular component usage of testkit tasks.
+
+### Compose Port Contract Check
+
+Verifies the packaged compose files publish exactly the expected host ports for every backend in
+both modes — in particular that `:container` mode publishes **nothing**, which is what keeps
+parallel runs from colliding:
+
+```bash
+bundle exec rake test:testkit:integration:compose_ports
+```
+
+Pure `docker compose config`: creates no containers, binds no ports, pulls no images, and needs no
+scaffold files, so it is safe to run anywhere docker is installed. It also catches drift between
+`base.yml` and the `BACKENDS` matrix in `docker_tasks.rb`.
 
 Config example:
 
