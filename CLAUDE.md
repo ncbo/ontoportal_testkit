@@ -100,7 +100,7 @@ Each of these can be set individually when you want partial dev behavior.
 
 ### Init scaffolding
 
-`test:testkit:init` renders four files into a consumer repo from `templates/init/`: the component config, a thin static `Dockerfile` that `FROM`s `${TESTKIT_BASE_IMAGE}` (written at the config's `dockerfile` path, default `Dockerfile`; skipped when `target:` is set, since that Dockerfile is the component's own), the `rakelib/ontoportal_testkit.rake` loader, and a GitHub Actions workflow. Re-running init keeps `dockerfile:`, `target:` and `base_image:`. `required_scaffold_paths` (config + the `dockerfile` it names) are preflight-checked before any `test:docker:*` task runs; missing files abort with a pointer to `init`, and `warn_ruby_drift` warns about places that would use a Ruby other than `.ruby-version`.
+`test:testkit:init` renders five files into a consumer repo from `templates/init/`: the component config, a thin static `Dockerfile` that `FROM`s `${TESTKIT_BASE_IMAGE}` (written at the config's `dockerfile` path, default `Dockerfile`; skipped when `target:` is set, since that Dockerfile is the component's own), the `rakelib/ontoportal_testkit.rake` loader, a GitHub Actions workflow, and a `.github/dependabot.yml` that keeps that workflow's actions current. This repo's own `.github/dependabot.yml` also watches `templates/init/.github/workflows/`, so the templates get the same bumps. Re-running init keeps `dockerfile:`, `target:` and `base_image:`. `required_scaffold_paths` (config + the `dockerfile` it names) are preflight-checked before any `test:docker:*` task runs; missing files abort with a pointer to `init`, and `warn_ruby_drift` warns about places that would use a Ruby other than `.ruby-version`.
 
 ### Base image
 

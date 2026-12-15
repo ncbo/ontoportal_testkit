@@ -1,0 +1,16 @@
+# Keep GitHub Actions up to date, in this repo's own workflows and in the
+# workflow templates that `test:testkit:init` copies into consumer repos.
+# For github-actions, `/` means `/.github/workflows` (plus a root action.yml);
+# any other listed directory is scanned for workflow files directly.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /templates/init/.github/workflows
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns:
+          - "*"

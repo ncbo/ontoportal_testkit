@@ -27,7 +27,7 @@ In consumer components (`goo`, `ontologies_linked_data`, `ncbo_annotator`, `ncbo
 bundle exec rake test:testkit:init
 ```
 
-This creates `.ontoportal-testkit.yml`, `Dockerfile`, `rakelib/ontoportal_testkit.rake` (task loader), and `.github/workflows/testkit-unit-tests.yml` if missing.
+This creates `.ontoportal-testkit.yml`, `Dockerfile`, `rakelib/ontoportal_testkit.rake` (task loader), `.github/workflows/testkit-unit-tests.yml`, and `.github/dependabot.yml` (weekly grouped GitHub Actions updates) if missing.
 If `./Dockerfile` already builds something else (e.g. a production image), set `dockerfile:` in `.ontoportal-testkit.yml` (or `DOCKERFILE=` at init) to use another path for the test image.
 If the test image is a stage of a multi-stage Dockerfile, name it with `target:`; without it the last stage is built.
 With `target:` set, that Dockerfile is the component's own, so `init` keeps it rather than writing the template there.
@@ -118,6 +118,11 @@ Required repository secrets:
 
 - `DOCKERHUB_USERNAME`
 - `DOCKERHUB_TOKEN`
+
+Dependabot:
+
+- File: `.github/dependabot.yml`
+- Weekly grouped `github-actions` updates for this repo's own workflows and for the workflow templates under `templates/init/.github/workflows/`, so the files `test:testkit:init` scaffolds stay on current action versions
 
 Consumer component `Dockerfile` pattern. It must take its base from the `TESTKIT_BASE_IMAGE` build arg; the
 default only applies to a plain `docker build`:

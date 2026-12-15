@@ -6,7 +6,7 @@ require_relative "component_config"
 module Ontoportal
   module Testkit
     # Scaffolds testkit files (component config, Dockerfile, rake loader, CI
-    # workflow) into a consumer repo. Helpers live here so they do not leak
+    # workflow, Dependabot config) into a consumer repo. Helpers live here so they do not leak
     # onto the Object namespace in consumer processes.
     class InitTasks
       FORCE_VALUES = %w[1 true yes force].freeze
@@ -92,6 +92,10 @@ module Ontoportal
           {
             path: File.join(".github", "workflows", "testkit-unit-tests.yml"),
             content: read_template(template_path(".github", "workflows", "testkit-unit-tests.yml"))
+          },
+          {
+            path: File.join(".github", "dependabot.yml"),
+            content: read_template(template_path(".github", "dependabot.yml"))
           }
         ]
 
