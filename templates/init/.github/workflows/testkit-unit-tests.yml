@@ -65,9 +65,9 @@ jobs:
         env:
           CI: "true"
           TESTOPTS: "--verbose"
-          # The bare task this step runs in native mode must stay native even
-          # if OPTK_RUN_MODE is set as a repo or org variable; the :container
-          # tasks ignore it.
+          # Native mode runs the bare task, which must stay native even if the
+          # runner's environment exports OPTK_RUN_MODE (a self-hosted runner,
+          # say); the :container tasks ignore it.
           OPTK_RUN_MODE: native
           BACKEND: ${{ matrix.backend }}
         run: |
