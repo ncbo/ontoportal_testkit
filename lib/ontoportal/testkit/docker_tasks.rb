@@ -21,6 +21,16 @@ module Ontoportal
       SERVICE_OVERRIDE_DIR = File.join(COMPOSE_ROOT, "services")
       RUNTIME_OVERRIDE_DIR = File.join(COMPOSE_ROOT, "runtime")
       CONTAINER_NO_PORTS_OVERRIDE = File.join(RUNTIME_OVERRIDE_DIR, "no-ports.yml")
+      # A test Dockerfile that takes its base image from the testkit.
+      BASE_IMAGE_ARG = /^\s*ARG\s+TESTKIT_BASE_IMAGE\b/
+      BUILDX_DOCKER_DRIVER_HOWTO = "switch to a buildx builder with the docker driver " \
+        "(see `docker buildx ls`, e.g. `docker buildx use default`) or unset BUILDX_BUILDER".freeze
+      # Values of OPTK_RUN_MODE, the same as the CI workflow's OPTK_CI_RUN_MODE;
+      # the first is the default.
+      RUN_MODES = %w[native container].freeze
+      # Backend for `shell`, `shell:dev` and `up` when none is given; override
+      # with OPTK_TEST_DOCKER_BACKEND. Not 4store: components are moving off it.
+      DEFAULT_BACKEND = :vo
 
       BACKENDS = {
         ag: {
@@ -82,11 +92,31 @@ module Ontoportal
       end
 
       def default_backend
-        (ENV["OPTK_TEST_DOCKER_BACKEND"] || "fs").to_sym
+        raw = ENV["OPTK_TEST_DOCKER_BACKEND"].to_s.strip.downcase
+        raw.empty? ? DEFAULT_BACKEND : raw.to_sym
       end
 
       def component_config
         @component_config ||= Ontoportal::Testkit::ComponentConfig.new
+      end
+
+      # What the bare `test:docker:<backend>` task runs: host Ruby by default
+      # (`native`), or the `:container` task when OPTK_RUN_MODE=container. Lets
+      # a developer opt into isolated, portless runs without retyping the
+      # suffix; the explicit `:container` tasks ignore the variable.
+      def run_backend(key)
+        return run_host_backend(key) unless run_mode == "container"
+
+        puts "OPTK_RUN_MODE=container: running test:docker:#{key} in a container"
+        run_container_backend(key)
+      end
+
+      def run_mode
+        raw = ENV["OPTK_RUN_MODE"].to_s.strip.downcase
+        return RUN_MODES.first if raw.empty?
+        return raw if RUN_MODES.include?(raw)
+
+        abort_with("Unknown OPTK_RUN_MODE=#{raw.inspect}. Expected one of: #{RUN_MODES.join(", ")}")
       end
 
       def run_host_backend(key)
@@ -96,7 +126,7 @@ module Ontoportal
       end
 
       def run_container_backend(key)
-        ensure_testkit_initialized!
+        ensure_testkit_initialized!(container: true)
         ensure_base_image!
         with_backend_compose(key, container: true) { run_container_tests(key) }
       end
@@ -108,17 +138,18 @@ module Ontoportal
       def run_all_container_parallel(dev: false)
         # Once here, so the backend children find the image instead of each
         # pulling or building it at the same time.
-        ensure_testkit_initialized!
+        ensure_testkit_initialized!(container: true)
         ensure_base_image!
         suffix = dev ? "container:dev" : "container"
         run_backends_in_parallel(task_suffix: suffix)
       end
 
       def open_shell(backend: nil)
-        ensure_testkit_initialized!
-        ensure_base_image!
+        ensure_testkit_initialized!(container: true)
         key = (backend || default_backend).to_sym
+        # Reject a bad backend before ensure_base_image! spends minutes on a build.
         cfg!(key)
+        ensure_base_image!
         files = compose_files_for(key, container: true)
         compose_scope = compose_scope_name(key: key, container: true)
         begin
@@ -307,19 +338,41 @@ module Ontoportal
       # Make the testkit base image available before compose builds FROM it:
       # use a local copy, else pull it, else build it from the gem's
       # docker/base/Dockerfile. Publishing to Docker Hub only saves that build.
-      # Images that aren't ours are left to docker.
+      # Skipped for images that aren't ours (left to docker) and for a test
+      # Dockerfile that doesn't take TESTKIT_BASE_IMAGE, which would never use it.
       def ensure_base_image!
         image = base_image
         spec = Ontoportal::Testkit::BaseImage.parse(image)
-        return unless spec
-        return if system("docker", "image", "inspect", image, out: File::NULL, err: File::NULL)
+        return unless spec && dockerfile_uses_base_image?
+        # Set below, so parallel backend children skip what the parent just did.
+        return if ENV["OPTK_BASE_IMAGE_READY"] == image
 
-        puts "Base image #{image} is not local; pulling it"
-        return if system("docker", "pull", image)
+        driver = buildx_driver
+        reads_local_images = driver.nil? || driver == "docker"
+        if system("docker", "image", "inspect", image, out: File::NULL, err: File::NULL)
+          unless reads_local_images
+            warn("WARNING: #{image} is local, but the active buildx builder (#{driver} driver) can't read local " \
+              "images, so compose will pull it from Docker Hub instead. If that fails: #{BUILDX_DOCKER_DRIVER_HOWTO}.")
+          end
+        else
+          puts "Base image #{image} is not local; pulling it"
+          build_base_image!(image, spec, driver: driver, reads_local_images: reads_local_images) unless system("docker", "pull", image)
+        end
+        ENV["OPTK_BASE_IMAGE_READY"] = image
+      end
+
+      def build_base_image!(image, spec, driver:, reads_local_images:)
+        # The image would land in the local store, where this builder can't see it.
+        unless reads_local_images
+          abort_with(
+            "Could not pull #{image}, and the active buildx builder (#{driver} driver) can't use a locally built " \
+            "image. #{BUILDX_DOCKER_DRIVER_HOWTO}, then run this again."
+          )
+        end
 
         puts "Could not pull #{image} (not published, or Docker Hub unreachable); building it locally"
         cmd = Ontoportal::Testkit::BaseImage.build_command(
-          ruby_version: spec[:ruby_version], distro: spec[:distro], tag: image, java_package: ENV["JAVA_PACKAGE"]
+          ruby_version: spec[:ruby_version], distro: spec[:distro], tag: image, java_package: ENV["OPTK_JAVA_PACKAGE"]
         )
         puts "Running: #{cmd}"
         return if system(cmd)
@@ -330,6 +383,23 @@ module Ontoportal
         )
       end
 
+      # Driver of the buildx builder compose will build with (BUILDX_BUILDER or
+      # `docker buildx use`). Only the docker driver reads the local image store;
+      # docker-container and the others pull FROM images from the registry.
+      # nil when it can't be determined.
+      def buildx_driver
+        output, status = Open3.capture2e("docker", "buildx", "inspect")
+        status.success? ? output[/^Driver:\s*(\S+)/, 1] : nil
+      rescue SystemCallError
+        nil
+      end
+
+      # Whether the test Dockerfile takes its base from the TESTKIT_BASE_IMAGE build arg.
+      def dockerfile_uses_base_image?
+        dockerfile = component_config.dockerfile
+        File.file?(dockerfile) && File.read(dockerfile).match?(BASE_IMAGE_ARG)
+      end
+
       def required_scaffold_paths
         [
           Ontoportal::Testkit::ComponentConfig::DEFAULT_PATH,
@@ -337,7 +407,9 @@ module Ontoportal
         ]
       end
 
-      def ensure_testkit_initialized!
+      # container: also check how the test image picks its Ruby, which host
+      # runs don't build.
+      def ensure_testkit_initialized!(container: false)
         missing = required_scaffold_paths.reject { |path| File.exist?(path) }
         unless missing.empty?
           abort_with(
@@ -346,36 +418,54 @@ module Ontoportal
           )
         end
 
-        warn_ruby_drift
+        warn_ruby_drift(container: container)
       end
 
       # .ruby-version is the one place a component's Ruby is set; flag the
       # places that would quietly use another one. Warnings only, once per run.
       # The flag is an env var so parallel backend children, which inherit it,
       # don't repeat the parent's warnings.
-      def warn_ruby_drift
+      def warn_ruby_drift(container:)
         return if ENV["OPTK_RUBY_DRIFT_CHECKED"] == "1"
 
         ENV["OPTK_RUBY_DRIFT_CHECKED"] = "1"
-        ruby_drift_warnings.each { |message| warn("WARNING: #{message}") }
+        ruby_drift_warnings(container: container).each { |message| warn("WARNING: #{message}") }
       end
 
-      def ruby_drift_warnings
+      def ruby_drift_warnings(container: true)
         version = component_config.ruby_version
-        return [] unless version
+        warnings = container ? test_image_ruby_warnings(version) : []
+        warnings.concat(workflow_ruby_warnings(version)) if version
+        warnings
+      end
 
-        warnings = []
-        unless component_config.base_image
-          warnings << ".ruby-version #{version} doesn't name an official ruby image, so the test image keeps " \
-            "its Dockerfile's default base; set `base_image:` in #{Ontoportal::Testkit::ComponentConfig::DEFAULT_PATH}"
-        end
-
+      # Cases where the container's Ruby isn't the one .ruby-version names.
+      def test_image_ruby_warnings(version)
+        config_path = Ontoportal::Testkit::ComponentConfig::DEFAULT_PATH
         dockerfile = component_config.dockerfile
-        if File.file?(dockerfile) && !File.read(dockerfile).match?(/^\s*ARG\s+TESTKIT_BASE_IMAGE\b/)
-          warnings << "#{dockerfile} doesn't declare `ARG TESTKIT_BASE_IMAGE`, so the container's Ruby comes " \
-            "from its own FROM, not .ruby-version (#{version})"
-        end
+        unless dockerfile_uses_base_image?
+          return [] unless version && File.file?(dockerfile)
 
+          return ["#{dockerfile} doesn't declare `ARG TESTKIT_BASE_IMAGE`, so the container's Ruby comes " \
+            "from its own FROM, not .ruby-version (#{version})"]
+        end
+        # base_image: or TESTKIT_BASE_IMAGE names the image on purpose.
+        return [] if component_config.explicit_base_image || !ENV["TESTKIT_BASE_IMAGE"].to_s.strip.empty?
+
+        if version.nil?
+          ["No .ruby-version, so the test image uses Ruby #{Ontoportal::Testkit::BaseImage::DEFAULT_RUBY_VERSION} " \
+            "(#{base_image}); add a .ruby-version to choose the Ruby"]
+        elsif base_image.nil?
+          [".ruby-version #{version} doesn't name an official ruby image, so the test image keeps " \
+            "its Dockerfile's default base; set `base_image:` in #{config_path}"]
+        else
+          []
+        end
+      end
+
+      # Workflows that set their own Ruby instead of reading .ruby-version.
+      def workflow_ruby_warnings(version)
+        warnings = []
         Dir.glob(".github/workflows/*.{yml,yaml}").sort.each do |workflow|
           File.foreach(workflow).with_index(1) do |line, number|
             value = line[/^\s*ruby-version:\s*["']?([^"'\s#]+)/, 1]
